@@ -1299,6 +1299,10 @@ if [ -z "$mdns_static_fail" ]; then
         mdns_static_fail="a service file without Name was not announced"
     fi
     rm -f "$mdns_svcdir/nbsdtest.plist"
+# The browses above are client requests; the log file they would fill is
+# never rotated.
+if [ -z "$mdns_static_fail" ] && grep -q 'DNSService[A-Za-z]* START' /var/log/mDNSResponder.stderr; then
+    mdns_static_fail="the daemon logs every client request by default"
 fi
 if [ -n "$mdns_static_fail" ]; then
     echo "MDNS-STATIC-FAIL: $mdns_static_fail"
