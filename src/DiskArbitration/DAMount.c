@@ -39,10 +39,14 @@
  *      (DASupport.h): noatime (default on, flash writes) and noexec
  *      (default off, so programs on a stick still run).
  *   5. dirty (the probe's -q said so): Apple repairs with -y and, if that
- *      fails, mounts force,rdonly. NextBSD never repairs automatically: an
- *      automatic mount of a dirty volume goes straight to read-only, the
- *      disk keeps kDADiskStateRequireRepair for #199's agent to offer a
- *      repair, and quotas are not repaired either. NTFS always reports
+ *      fails, mounts force,rdonly. NextBSD never does that, as -y can
+ *      throw files away. An automatic mount of a dirty UFS volume that
+ *      would be read-write runs fsck -p first (the bundle helper's -P),
+ *      which repairs what an unclean shutdown leaves behind and stops at
+ *      anything else. If that leaves the volume clean, it mounts as usual.
+ *      Otherwise, and for every other filesystem, an automatic mount is
+ *      read-only, and the disk keeps kDADiskStateRequireRepair for #199's
+ *      agent to offer a repair. Quotas are not repaired. NTFS always reports
  *      dirty (fsutil cannot read the $Volume flag yet), so NTFS mounts
  *      read-only until it can. A client mount of a dirty volume without
  *      "force" or "ro" fails with DA_EDIRTY, as on Apple.
@@ -83,7 +87,7 @@
  * front for the same effect). Its mount point is used only when the caller
  * gave none; like Apple, the daemon does not create it, so a missing
  * directory fails the mount. A dirty volume forced read-only also loses a
- * fstab "rw" (NextBSD's never-repair rule; Apple repairs first).
+ * fstab "rw".
  */
 #include "DAMount.h"
 #include "DACommand.h"
@@ -91,6 +95,7 @@
 #include "DAStage.h"
 #include "DASupport.h"
 #include "DAVolume.h"
+#include "loadable_fs.h"
 
 #include <sys/param.h>
 #include <sys/queue.h>
@@ -663,18 +668,107 @@ mount_done(int status, const char *output, void *context)
 	mount_finish(ctx, 0);
 }
 
+/* A mount that waits for the volume to be preened. */
+struct da_preen_context {
+	char		*id;
+	uint64_t	 serial;
+	char		*mountpoint;	/* the caller's, or NULL */
+	char		*options;	/* the caller's, or NULL */
+	DAMountCallback	 callback;
+	void		*context;
+};
+
+static void	mount_with_arguments(struct da_disk *disk,
+		    const char *mountpoint, int automatic, int preened,
+		    const char *options, DAMountCallback callback,
+		    void *context);
+
+static void
+preen_free(struct da_preen_context *ctx)
+{
+	free(ctx->id);
+	free(ctx->mountpoint);
+	free(ctx->options);
+	free(ctx);
+}
+
+/* On the daemon queue: carry on with the mount, whatever fsck said. */
+static void
+preen_done(int status, const char *output __unused, void *context)
+{
+	struct da_preen_context *ctx = context;
+	struct da_disk *disk;
+
+	disk = DADiskListFind(ctx->id);
+	if (disk == NULL || disk->serial != ctx->serial) {
+		DALog("DA-MOUNT: %s went away while it was checked", ctx->id);
+		if (ctx->callback != NULL)
+			ctx->callback(ENXIO, NULL, ctx->context);
+		preen_free(ctx);
+		return;
+	}
+	disk->state &= ~kDADiskStateMountOngoing;
+	if (status == 0) {
+		disk->state &= ~kDADiskStateRequireRepair;
+		DALog("DA-MOUNT: %s is clean after fsck -p", disk->id);
+	} else
+		DALog("DA-MOUNT: %s needs more than fsck -p does (status %d); "
+		    "check it with fsck", disk->id, status);
+	mount_with_arguments(disk, ctx->mountpoint, 1, 1, ctx->options,
+	    ctx->callback, ctx->context);
+	preen_free(ctx);
+}
+
+/*
+ * Run fsck -p on a dirty volume about to be mounted automatically; the mount
+ * goes on in preen_done(). -1, having started nothing, if it can't.
+ */
+static int
+preen_start(struct da_disk *disk, const char *mountpoint, const char *options,
+    DAMountCallback callback, void *context)
+{
+	struct da_preen_context *ctx;
+	char dev[MAXPATHLEN], opt[] = { '-', FSUC_PREEN, '\0' };
+	char *argv[] = { disk->filesystem->repair_exec, opt, dev, NULL };
+
+	if ((ctx = calloc(1, sizeof(*ctx))) == NULL)
+		return (-1);
+	ctx->id = strdup(disk->id);
+	if (mountpoint != NULL)
+		ctx->mountpoint = strdup(mountpoint);
+	if (options != NULL)
+		ctx->options = strdup(options);
+	if (ctx->id == NULL || (mountpoint != NULL && ctx->mountpoint == NULL) ||
+	    (options != NULL && ctx->options == NULL)) {
+		preen_free(ctx);
+		return (-1);
+	}
+	ctx->serial = disk->serial;
+	ctx->callback = callback;
+	ctx->context = context;
+	(void)strlcpy(dev, disk->id, sizeof(dev));
+	DALog("DA-MOUNT: %s RequireRepair: the volume is dirty; running "
+	    "fsck -p before mounting it", disk->id);
+	disk->state |= kDADiskStateMountOngoing;
+	DACommandExecute(argv, kDACommandExecuteOptionCaptureStderr, g_queue,
+	    preen_done, ctx);
+	return (0);
+}
+
 static void
 volume_refresh(void *ctx __unused)
 {
 	DAVolumeRefresh();
 }
 
-void
-DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
-    int automatic, const char *options, DAMountCallback callback,
+/* DAMountWithArguments; `preened` is set once fsck -p has had its go. */
+static void
+mount_with_arguments(struct da_disk *disk, const char *mountpoint,
+    int automatic, int preened, const char *options, DAMountCallback callback,
     void *context)
 {
 	const struct da_probe_candidate *fs = disk->filesystem;
+	const char *where = mountpoint;
 	struct da_mount_args args;
 	struct da_mount_context *ctx = NULL;
 	struct xvfsconf vfc;
@@ -842,7 +936,14 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 		(void)DAMountOptionPrepend(args.options, sizeof(args.options),
 		    "ro");
 
-	/* 5: dirty volumes are never repaired automatically. */
+	/* 5: a dirty UFS volume gets fsck -p; what is still dirty, "ro". */
+	if ((disk->state & kDADiskStateRequireRepair) != 0 && automatic &&
+	    !preened && strcmp(fs->kind, "ufs") == 0 &&
+	    fs->repair_exec != NULL &&
+	    !DAMountOptionContains(args.options, "ro") &&
+	    !mounted_elsewhere(disk, on, sizeof(on)) &&
+	    preen_start(disk, where, options, callback, context) == 0)
+		return;
 	if (disk->state & kDADiskStateRequireRepair) {
 		if (!DAMountOptionContains(args.options, "ro")) {
 			if (!automatic && !force) {
@@ -854,8 +955,8 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 		}
 		/* A fstab or caller "rw" after it would undo the "ro". */
 		option_remove(args.options, sizeof(args.options), "rw");
-		DALog("DA-MOUNT: %s RequireRepair: the volume is dirty and is "
-		    "not repaired automatically; mounting it read-only",
+		DALog("DA-MOUNT: %s RequireRepair: the volume is dirty; "
+		    "mounting it read-only",
 		    disk->id);
 	}
 	if (mountprog[0] != '\0') {
@@ -940,6 +1041,15 @@ out:
 		    status);
 	if (callback != NULL)
 		callback(status, NULL, context);
+}
+
+void
+DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
+    int automatic, const char *options, DAMountCallback callback,
+    void *context)
+{
+	mount_with_arguments(disk, mountpoint, automatic, 0, options, callback,
+	    context);
 }
 
 void

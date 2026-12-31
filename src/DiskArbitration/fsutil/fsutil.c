@@ -10,6 +10,9 @@
  *   -k <dev>                      print the volume UUID; exit FSUR_IO_SUCCESS
  *   -q <devpath>                  exit 0 if the volume is clean, 1 if dirty
  *   -y <devpath>                  repair it (the real fsck, never automatic)
+ *   -P <devpath>                  UFS only: fsck -p, which repairs no more than
+ *                                 an unclean shutdown leaves behind; exit 0 if
+ *                                 the volume is clean afterwards
  *
  * On NextBSD one binary serves all six bundles. It is installed once and
  * symlinked as each bundle's Contents/Resources/<name>.util; argv[0] picks
@@ -422,6 +425,39 @@ cmd_repair(const struct fstype *ft, const char *dev)
 	return (FSUR_IO_FAIL);
 }
 
+/* --- -P: repair only what is safe ----------------------------------------- */
+
+static int
+cmd_preen(const struct fstype *ft, const char *dev)
+{
+	char path[MAXPATHLEN];
+	char *argv[4];
+	pid_t pid;
+	int error, status;
+
+	/* fsck_msdosfs -p also answers questions fsck_ffs -p stops at. */
+	if (strcmp(ft->vfs, "ufs") != 0)
+		return (FSUR_INVAL);
+	dev_path(dev, path, sizeof(path));
+	argv[0] = (char *)(uintptr_t)ft->fsck;
+	argv[1] = (char *)(uintptr_t)"-p";
+	argv[2] = path;
+	argv[3] = NULL;
+	error = posix_spawn(&pid, argv[0], NULL, NULL, argv, environ);
+	if (error != 0) {
+		fprintf(stderr, "%s: %s: %s\n", ft->bundle, ft->fsck,
+		    strerror(error));
+		return (FSUR_IO_FAIL);
+	}
+	while (waitpid(pid, &status, 0) == -1)
+		if (errno != EINTR)
+			return (FSUR_IO_FAIL);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return (FSUR_IO_UNCLEAN);
+	/* The volume has the last word, not the exit status. */
+	return (clean_ufs(path) == 1 ? 0 : FSUR_IO_UNCLEAN);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -455,6 +491,8 @@ main(int argc, char **argv)
 		return (cmd_verify(ft, argv[2]));
 	case FSUC_REPAIR:
 		return (cmd_repair(ft, argv[2]));
+	case FSUC_PREEN:
+		return (cmd_preen(ft, argv[2]));
 	default:
 		usage(argv[0]);
 	}

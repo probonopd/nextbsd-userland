@@ -14,7 +14,8 @@
  * (DAFileSystem.c, DAProbe.c, #194), which sets the volume kind, name, UUID
  * and repair state, and then mounted on /Volumes/<name> with Apple's
  * untrusted-media defaults (DAMount.c, DAMountHelper.c, DACommand.c).
- * Dirty volumes are never repaired automatically; they mount read-only.
+ * A dirty UFS volume is preened (fsck -p) before its automatic mount. One
+ * that needs more than that, and any other dirty volume, mounts read-only.
  * The daemon owns /Volumes: it creates and sweeps it at startup.
  * /etc/fstab, when an admin creates one, is a policy overlay on disks the
  * daemon has found (UUID=, LABEL=, DEVICE= lines: mount point, options,

@@ -86,6 +86,15 @@ The file is re-read, when it has changed, at the next disk event.
 An
 .Li auto
 line also mounts the volume before anybody logs in.
+.Ss Volumes that were not unmounted
+Before an automatic mount, a UFS volume that was not cleanly unmounted is
+checked with
+.Xr fsck_ffs 8
+.Fl p ,
+which corrects what an unclean shutdown leaves behind and stops at anything
+else.
+If the volume is not clean after that, and on every other filesystem, it is
+mounted read-only.
 .Ss Console user
 Removable and external media are not mounted automatically until a user
 is logged in at the console, as on a Mac at its login window.

@@ -22,6 +22,8 @@
 #define FSUC_GETUUID		'k'	/* -k <dev>: print the volume UUID */
 #define FSUC_QUICKVERIFY	'q'	/* -q <devpath>: exit 0 if clean (repair executable) */
 #define FSUC_REPAIR		'y'	/* -y <devpath>: repair (repair executable) */
+/* Not Darwin's: exit 0 if clean afterwards (repair executable). */
+#define FSUC_PREEN		'P'	/* -P <devpath>: repair only what is safe */
 
 /* Exit codes. */
 #define FSUR_RECOGNIZED		(-1)	/* -p: the filesystem is this bundle's */
