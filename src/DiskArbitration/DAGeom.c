@@ -602,8 +602,14 @@ struct da_walk {
 	int		removed;
 };
 
+/*
+ * Drop `disk`, and its partitions if it is a whole disk. `departed`: the
+ * provider is gone, so its mounts go too. 0 means the provider is still
+ * there and only its description is stale (resized, new table): its mounts
+ * are live, and the mount refresh after the walk moves them to the new disk.
+ */
 static void
-remove_disk(struct da_disk *disk)
+remove_disk(struct da_disk *disk, int departed)
 {
 	struct da_disk *d;
 
@@ -613,14 +619,16 @@ restart:
 		TAILQ_FOREACH(d, &gDADiskList, link) {
 			if (d->whole == disk) {
 				DALog("DA-DISK-GONE: %s", d->id);
-				DAMountDisappeared(d);
+				if (departed)
+					DAMountDisappeared(d);
 				DADiskListRemove(d);
 				goto restart;
 			}
 		}
 	}
 	DALog("DA-DISK-GONE: %s", disk->id);
-	DAMountDisappeared(disk);
+	if (departed)
+		DAMountDisappeared(disk);
 	DADiskListRemove(disk);
 }
 
@@ -732,7 +740,7 @@ visit_provider(struct da_walk *w, struct gprovider *pp,
 	if (disk != NULL && (strcmp(disk->signature, sig) != 0 ||
 	    disk->whole != whole)) {
 		/* Same name, different media (new table, resized, swapped). */
-		remove_disk(disk);
+		remove_disk(disk, 0);
 		w->removed++;
 		disk = NULL;
 	}
@@ -861,7 +869,7 @@ restart_parts:
 	TAILQ_FOREACH(disk, &gDADiskList, link) {
 		if (!disk->volume_only && disk->walk_gen != g_walk_gen &&
 		    disk->whole != NULL) {
-			remove_disk(disk);
+			remove_disk(disk, 1);
 			w.removed++;
 			goto restart_parts;
 		}
@@ -869,7 +877,7 @@ restart_parts:
 restart_wholes:
 	TAILQ_FOREACH(disk, &gDADiskList, link) {
 		if (!disk->volume_only && disk->walk_gen != g_walk_gen) {
-			remove_disk(disk);
+			remove_disk(disk, 1);
 			w.removed++;
 			goto restart_wholes;
 		}
