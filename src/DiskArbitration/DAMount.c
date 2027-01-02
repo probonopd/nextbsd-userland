@@ -515,6 +515,14 @@ DAMountPoolDisk(const char *mountpoint, const char *source, const char **id)
 			pending = 1;
 			continue;
 		}
+		/*
+		 * Its disk went and the export failed. A disk with that ID
+		 * now is another one, or the same one back: not mounted.
+		 */
+		if (rec->gone) {
+			pending = 1;
+			continue;
+		}
 		*id = rec->id;
 		return (1);
 	}
@@ -1438,7 +1446,28 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 	ctx->context = context;
 
 	/* 6: the mount point. */
-	if (mountpoint != NULL)
+	if (mountpoint != NULL && pool != NULL) {
+		/*
+		 * mount(8) resolves the path before its helper sees it, and
+		 * the helper's file and the kernel's list have it that way.
+		 * The record must too, or the pool would be lost track of.
+		 */
+		if (realpath(mountpoint, ctx->mountpoint) == NULL)
+			status = errno != 0 ? errno : ENOENT;
+		else if (strncmp(ctx->mountpoint, DA_MOUNT_POINT_FOLDER "/",
+		    sizeof(DA_MOUNT_POINT_FOLDER "/") - 1) != 0)
+			status = EINVAL;
+		if (status != 0) {
+			DALog("DA-MOUNT: %s not mounted: a pool goes under %s, "
+			    "not on \"%s\" (%s)", disk->id,
+			    DA_MOUNT_POINT_FOLDER, mountpoint,
+			    strerror(status));
+			free(ctx->id);
+			free(ctx);
+			ctx = NULL;
+			goto out;
+		}
+	} else if (mountpoint != NULL)
 		(void)strlcpy(ctx->mountpoint, mountpoint,
 		    sizeof(ctx->mountpoint));
 	else if (mount_point_create(disk, ctx->mountpoint,
