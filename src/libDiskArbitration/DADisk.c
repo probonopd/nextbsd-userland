@@ -330,10 +330,12 @@ DADiskCreateFromVolumePath(CFAllocatorRef allocator, DASessionRef session,
 	 * NextBSD mounts often name a GEOM label (/dev/ufs/ROOTFS,
 	 * /dev/gpt/EFI). The daemon knows the disk by its provider; use that
 	 * name, so DADiskGetBSDName and CFEqual agree with the disks callbacks
-	 * hand out.
+	 * hand out. The same goes for a mount with no device as its source: a
+	 * ZFS pool on removable media belongs to the disk it came from. Other
+	 * such mounts have no media name, and stay as they are.
 	 */
-	if (disk != NULL && disk->_device != NULL &&
-	    strchr(disk->_device, '/') != NULL) {
+	if (disk != NULL && (disk->_device == NULL ||
+	    strchr(disk->_device, '/') != NULL)) {
 		CFDictionaryRef description;
 		CFStringRef name;
 		char bsd[MAXPATHLEN];

@@ -14,6 +14,8 @@
 
 #include <dispatch/dispatch.h>
 
+struct da_disk;
+
 /*
  * Arm the EVFILT_FS watch on `queue`. Events are ignored until the first
  * DAVolumeRefresh(), which the first GEOM walk makes, so mounts of GEOM
@@ -27,5 +29,12 @@ void	DAVolumeInit(dispatch_queue_t queue);
  * disks of their own, and vanished mounts are dropped.
  */
 void	DAVolumeRefresh(void);
+
+/*
+ * The media disk mounted where `id`, "<mount point>?owner=<uid>", says; NULL
+ * if there is none. A client makes that ID of a mount whose source is not a
+ * device; for a ZFS pool on removable media it means the disk.
+ */
+struct da_disk	*DAVolumeFindMedia(const char *id);
 
 #endif /* DISKARBITRATION_DAVOLUME_H */

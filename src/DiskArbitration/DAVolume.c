@@ -206,6 +206,25 @@ create_from_volume(const char *id, const struct statfs *fs)
 	log_volume(disk, fs, 0);
 }
 
+struct da_disk *
+DAVolumeFindMedia(const char *id)
+{
+	struct da_disk *disk;
+	char path[MAXPATHLEN];
+	size_t n;
+
+	TAILQ_FOREACH(disk, &gDADiskList, link) {
+		if (disk->volume_only || volume_path(disk, path,
+		    sizeof(path)) != 0)
+			continue;
+		n = strlen(path);
+		if (strncmp(id, path, n) == 0 && strncmp(id + n, "?owner=",
+		    sizeof("?owner=") - 1) == 0)
+			return (disk);
+	}
+	return (NULL);
+}
+
 void
 DAVolumeRefresh(void)
 {

@@ -34,7 +34,8 @@
  *
  * A disk is named by its ID ("/dev/vtbd0p2") or, for a client that made
  * its disk from a mount's f_mntfromname, by one of its GEOM label aliases
- * ("/dev/ufs/ROOTFS"); both find it.
+ * ("/dev/ufs/ROOTFS"); both find it. So does "/Volumes/tank?owner=0", which a
+ * client makes of the mount of a ZFS pool (its source is the pool's name).
  */
 #define __DISKARBITRATIOND__ 1
 
@@ -47,6 +48,7 @@
 #include "DAMount.h"
 #include "DAStage.h"
 #include "DASupport.h"
+#include "DAVolume.h"
 
 #include <DiskArbitration/DADissenter.h>
 
@@ -80,7 +82,10 @@ mach_port_t		gDAServerPortSet = MACH_PORT_NULL;
 static mach_port_t	g_service = MACH_PORT_NULL;
 static dispatch_queue_t	g_queue;
 
-/* A media disk by ID or label alias, else a mount-only disk by ID. */
+/*
+ * A media disk by ID or label alias, a mount-only disk by ID, or the media
+ * disk of a mount whose source is not a device (a pool's).
+ */
 static struct da_disk *
 disk_lookup(const char *id)
 {
@@ -91,6 +96,8 @@ disk_lookup(const char *id)
 	disk = DADiskListFind(id);
 	if (disk == NULL)
 		disk = DADiskListFindMedia(id);
+	if (disk == NULL)
+		disk = DAVolumeFindMedia(id);
 	return (disk);
 }
 
