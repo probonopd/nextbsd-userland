@@ -83,14 +83,25 @@ void	DAMountRemoveMountPoint(const char *path);
 void	DAMountPoolExportAfterUnmount(const char *path);
 
 /*
+ * Is the mount of `source` on `mountpoint` a pool this daemon mounted from a
+ * disk? 0 if not. If so 1, and `*id` is the disk's ID, or NULL while the pool
+ * is still being mounted or is being exported. Use `*id` before returning to
+ * the daemon queue. Does not call getmntinfo(3), whose list callers hold.
+ */
+int	DAMountPoolDisk(const char *mountpoint, const char *source,
+	    const char **id);
+
+/*
  * The disk `disk` has gone (DAGeom.c): force-unmount every mount of it, and
- * force-export the pool imported from it. Called before it leaves the list.
+ * force-export the pool imported from it, both asynchronously. Call before it
+ * leaves the list, and only if the provider is no longer there.
  */
 void	DAMountDisappeared(const struct da_disk *disk);
 
 /*
- * Startup: export, with force, the pools left imported under /Volumes by an
- * earlier run whose disks are gone. Asynchronous; logged either way.
+ * Startup, before the first walk: take up the pools an earlier run mounted
+ * that are still there, and export with force those whose disks are gone.
+ * The export is asynchronous; logged either way.
  */
 void	DAMountSweepStalePools(void);
 
