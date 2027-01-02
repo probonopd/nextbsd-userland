@@ -3,189 +3,357 @@
 # /Volumes (diskarbitrationd's zfs filesystem bundle, nextbsd-userland).
 #
 # As mount(8)'s mountprog, for a mount of DEVICE on MOUNTPOINT:
-#     zfs-mount [-o OPTIONS] DEVICE MOUNTPOINT
+#     zfs-mount [-o OPTION]... DEVICE MOUNTPOINT
 # The pool is imported from DEVICE alone, read-only, without mounting its
-# datasets, and with no cache file, so it is never imported at boot. Then
-# each dataset that can be mounted is, under MOUNTPOINT (-R: an altroot, so
-# no dataset can land outside it).
+# datasets, and with no cache file, so it is never imported at boot. Then its
+# root dataset, and only that one, is mounted on MOUNTPOINT. Child datasets
+# are not mounted.
 #
 # To export a pool that was imported this way (diskarbitrationd, on unmount):
-#     zfs-mount -e POOL
-# To force-export one whose device has gone (diskarbitrationd, on removal;
-# the daemon only asks for pools it imported itself):
-#     zfs-mount -x POOL
-# To export, with force, the pools left imported under /Volumes that are not
-# ONLINE (diskarbitrationd, at startup; the system's own pools are never
-# under /Volumes, so they are never touched):
+#     zfs-mount -e POOL MOUNTPOINT
+# To force-export one whose device has gone (diskarbitrationd, on removal);
+# this also force-unmounts it, and does not look at the pool's health:
+#     zfs-mount -x POOL MOUNTPOINT
+# To force-export the pools of an earlier run whose devices have gone
+# (diskarbitrationd, at startup):
 #     zfs-mount -s
 #
-# What it never does: import with -f (a pool last used by another system),
-# with -m (a pool with a missing device), set a property, scrub, or repair.
-# A pool that is not ONLINE, or whose name is already in use, is refused.
-# Encrypted datasets without their key are skipped; nothing prompts.
+# Every pool imported here has a line in $STATE, TAB-separated:
+#     guid  pool  mountpoint  disk
+# It is written right after the import and removed when the pool is exported.
+# -e, -x and -s only ever export a pool that has a line, whose guid is the
+# line's, whose altroot is the line's mount point, and which is read-only. The
+# system's own pools never have one. diskarbitrationd (DAMount.c) reads it.
+#
+# What it never does: import with -f (a pool last used by another system and
+# not exported there), with -F (rewind) or with -m (a pool with a missing log
+# device), set a property, scrub, or repair. A pool that is not ONLINE, or
+# whose name is already in use, is refused, and so is an encrypted root
+# dataset; nothing prompts. A pool this same system used last imports without
+# -f even if it was never exported, so that is not refused.
 set -u
 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
-export PATH
+# zpool's messages are matched below.
+LC_ALL=C
+export PATH LC_ALL
+umask 077
+exec </dev/null
 
-die() { echo "zfs-mount: $*" >&2; exit 1; }
+STATE=/var/run/diskarbitrationd.zfs
+TAB=$(printf '\t')
+NL='
+'
+
+say() { echo "zfs-mount: $*" >&2; }
+die() { say "$*"; exit 1; }
+usage() {
+	die "usage: zfs-mount [-o OPTION]... DEVICE MOUNTPOINT |" \
+	    "-e POOL MOUNTPOINT | -x POOL MOUNTPOINT | -s"
+}
 
 TMP=
+NEW=
+LOCKED=
+IMPORTING=
 cleanup() {
+	status=$?
+	trap '' INT TERM HUP PIPE
+	[ -z "$NEW" ] || rm -f "$NEW"
+	[ -z "$LOCKED" ] || rm -f "$STATE.lock"
+	# A mount that did not finish, for whatever reason: undo the import.
+	[ -z "$IMPORTING" ] || abandon
 	[ -z "$TMP" ] || rm -rf "$TMP"
+	exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 1' INT TERM HUP
+trap 'exit 1' INT TERM HUP PIPE
+
+make_tmp() {
+	TMP=$(mktemp -d /tmp/zfs-mount.XXXXXX) ||
+	    die "can't make a temporary folder"
+}
 
 # A name zpool(8) accepts, and nothing that could be an option or a path.
 valid_pool() {
 	case $1 in
-	''|-*|*[!A-Za-z0-9_.:-]*) return 1 ;;
+	''|[!A-Za-z]*|*[!A-Za-z0-9_.:-]*) return 1 ;;
 	esac
 	return 0
 }
 
+valid_guid() {
+	case $1 in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	return 0
+}
+
+# Under /Volumes as written, with no way out of it, and fit for a state line.
+valid_mp() {
+	case $1 in
+	*"$TAB"*|*"$NL"*|*/../*|*/..|*/./*|*/.|*//*|*/) return 1 ;;
+	/Volumes/*) return 0 ;;
+	esac
+	return 1
+}
+
+# --- the state file -------------------------------------------------------
+# Helpers for different disks can run at once. The lock is a symlink, so that
+# making it and naming its owner are one step; a dead owner's is broken.
+state_lock() {
+	tries=0
+	until ln -s "$$" "$STATE.lock" 2>/dev/null; do
+		holder=$(readlink "$STATE.lock" 2>/dev/null)
+		if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+			rm -f "$STATE.lock"
+		fi
+		tries=$((tries + 1))
+		[ "$tries" -lt 20 ] || return 1
+		sleep 1
+	done
+	LOCKED=1
+}
+
+# state_update add|drop GUID POOL MOUNTPOINT [DISK]
+# add also replaces lines of the same guid or name: the pool was not imported
+# a moment ago, so they are left over. Everything is compared as strings,
+# because a guid does not fit awk's numbers.
+state_update() {
+	state_lock || { say "$STATE is locked"; return 1; }
+	NEW=$(mktemp "$STATE.XXXXXX") &&
+	{ [ ! -f "$STATE" ] || A=$1 G=$2 P=$3 M=$4 awk -F '\t' '
+	    BEGIN {
+		a = ENVIRON["A"]; g = ENVIRON["G"] ""
+		p = ENVIRON["P"] ""; m = ENVIRON["M"] ""
+	    }
+	    a == "add" && (($1 "") == g || ($2 "") == p) { next }
+	    ($1 "") == g && ($2 "") == p && ($3 "") == m { next }
+	    { print }' "$STATE"; } > "$NEW" &&
+	{ [ "$1" != add ] ||
+	    printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >> "$NEW"; } &&
+	mv -f "$NEW" "$STATE"
+	rc=$?
+	if [ "$rc" != 0 ]; then
+		[ -z "$NEW" ] || rm -f "$NEW"
+		say "can't write $STATE"
+	fi
+	NEW=
+	rm -f "$STATE.lock"
+	LOCKED=
+	return "$rc"
+}
+
+# The guid of the line for POOL on MOUNTPOINT; nothing if there is none.
+state_guid() {
+	[ -f "$STATE" ] || return 0
+	P=$1 M=$2 awk -F '\t' '
+	    ($2 "") == (ENVIRON["P"] "") && ($3 "") == (ENVIRON["M"] "") {
+		g = $1
+	    }
+	    END { if (g != "") print g }' "$STATE"
+}
+
+# --- questions about a pool -----------------------------------------------
+prop() { zpool get -H -o value "$1" "$2" 2>/dev/null; }
+
+# 0: imported, 1: not imported, 2: zpool can't say, which is neither.
+imported() {
+	err=$(zpool list -H -o name "$1" 2>&1 >/dev/null) && return 0
+	case $err in
+	*"no such pool"*) return 1 ;;
+	esac
+	return 2
+}
+
+# is_ours GUID POOL MOUNTPOINT: is the imported POOL the one of that line?
+# WHY says what is different.
+is_ours() {
+	WHY=
+	[ "$(prop guid "$2")" = "$1" ] || WHY="its guid is not $1"
+	[ "$(prop altroot "$2")" = "$3" ] || WHY="its altroot is not $3"
+	[ "$(prop readonly "$2")" = on ] || WHY="it is not read-only"
+	[ -z "$WHY" ]
+}
+
+# Export what this run imported, from cleanup. The import may have been cut
+# short, so look first. The line stays if the pool does.
+abandon() {
+	imported "$POOL"
+	if [ $? = 1 ]; then
+		state_update drop "$ID" "$POOL" "$MP"
+	elif ! is_ours "$ID" "$POOL" "$MP"; then
+		say "$POOL is left alone: $WHY"
+	elif zpool export "$POOL" >/dev/null 2>&1; then
+		state_update drop "$ID" "$POOL" "$MP"
+	else
+		say "can't export $POOL again; it stays imported"
+	fi
+}
+
+case ${1:-} in
 # --- export ---------------------------------------------------------------
-if [ "${1:-}" = -e ]; then
-	[ $# -eq 2 ] || die "usage: zfs-mount -e POOL"
-	POOL=$2
-	valid_pool "$POOL" || die "bad pool name: $POOL"
+-e|-x)
+	[ $# -eq 3 ] || usage
 	[ "$(id -u)" = 0 ] || die "run this as root"
-	# Nothing to do if it is not imported: the pool went with its disk.
-	zpool list -H -o name "$POOL" >/dev/null 2>&1 || exit 0
-	# No -f: a pool that is still in use stays imported, and is not lost.
-	zpool export "$POOL" </dev/null ||
-	    die "can't export $POOL: it is in use"
+	valid_pool "$2" || die "bad pool name: $2"
+	valid_mp "$3" || die "bad mount point: $3"
+	guid=$(state_guid "$2" "$3") || die "can't read $STATE"
+	imported "$2"
+	case $? in
+	1)	# It went already: nothing to export.
+		[ -z "$guid" ] || state_update drop "$guid" "$2" "$3"
+		exit 0 ;;
+	2)	die "can't tell whether $2 is imported" ;;
+	esac
+	[ -n "$guid" ] ||
+	    die "$2 on $3 was not imported by this helper; it is left alone"
+	is_ours "$guid" "$2" "$3" || die "$2 is left alone: $WHY"
+	if [ "$1" = -x ]; then
+		# Force: the dataset is unmounted whoever uses it. The pool is
+		# read-only, so there is nothing to write to the lost device.
+		zpool export -f "$2" || die "can't force export $2"
+	else
+		# No -f: a pool that is still in use stays imported.
+		zpool export "$2" || die "can't export $2: it is in use"
+	fi
+	# The pool is exported whether or not its line can be dropped.
+	state_update drop "$guid" "$2" "$3"
 	exit 0
-fi
+	;;
 
-# --- force export of a pool whose device has gone -------------------------
-if [ "${1:-}" = -x ]; then
-	[ $# -eq 2 ] || die "usage: zfs-mount -x POOL"
-	POOL=$2
-	valid_pool "$POOL" || die "bad pool name: $POOL"
+# --- startup sweep --------------------------------------------------------
+-s)
+	[ $# -eq 1 ] || usage
 	[ "$(id -u)" = 0 ] || die "run this as root"
-	zpool list -H -o name "$POOL" >/dev/null 2>&1 || exit 0
-	# Force: the datasets are unmounted, and the missing device is given up.
-	# Nothing is written to a device that is not there.
-	zpool export -f "$POOL" </dev/null ||
-	    die "can't force export $POOL"
-	exit 0
-fi
-
-# --- startup sweep: stale pools left under /Volumes -----------------------
-if [ "${1:-}" = -s ]; then
-	[ $# -eq 1 ] || die "usage: zfs-mount -s"
-	[ "$(id -u)" = 0 ] || die "run this as root"
-	TMP=$(mktemp -d /tmp/zfs-mount.XXXXXX) || die "can't make a temporary folder"
-	mount -t zfs 2>/dev/null |
-	    awk '$2 == "on" && $3 ~ /^\/Volumes\// { print $1 }' |
-	    sort -u > "$TMP/mounts"
-	while read -r src; do
-		POOL=${src%%/*}
-		valid_pool "$POOL" || continue
-		health=$(zpool list -H -o health "$POOL" 2>/dev/null) || continue
-		[ "$health" = ONLINE ] && continue
-		echo "zfs-mount: $POOL is $health and under /Volumes: exporting it"
-		zpool export -f "$POOL" </dev/null || echo "zfs-mount: can't export $POOL" >&2
-	done < "$TMP/mounts"
-	exit 0
-fi
+	[ -f "$STATE" ] || exit 0
+	make_tmp
+	cp "$STATE" "$TMP/state" || die "can't read $STATE"
+	failed=0
+	while IFS=$TAB read -r guid pool mp disk <&3; do
+		valid_guid "$guid" && valid_pool "$pool" && valid_mp "$mp" ||
+		    continue
+		imported "$pool"
+		case $? in
+		1)	state_update drop "$guid" "$pool" "$mp" || failed=1
+			continue ;;
+		2)	say "can't tell whether $pool is imported"
+			failed=1
+			continue ;;
+		esac
+		live=$(prop guid "$pool")
+		if valid_guid "$live" && [ "$live" != "$guid" ]; then
+			# Another pool of that name: ours has gone.
+			state_update drop "$guid" "$pool" "$mp" || failed=1
+			continue
+		fi
+		is_ours "$guid" "$pool" "$mp" || continue
+		health=$(zpool list -H -o health "$pool" 2>/dev/null)
+		case $health in
+		UNAVAIL|SUSPENDED|FAULTED) ;;
+		*) continue ;;
+		esac
+		if zpool export -f "$pool"; then
+			say "$pool on $mp ($disk) was $health: exported"
+			state_update drop "$guid" "$pool" "$mp" || failed=1
+		else
+			say "can't export $pool on $mp ($disk, $health)"
+			failed=1
+		fi
+	done 3< "$TMP/state"
+	exit "$failed"
+	;;
+esac
 
 # --- mount ----------------------------------------------------------------
+# mount(8) gives a mountprog one -o for each option.
 OPTS=
-if [ "${1:-}" = -o ]; then
-	[ $# -ge 2 ] || die "usage: zfs-mount [-o OPTIONS] DEVICE MOUNTPOINT"
-	OPTS=$2
+while [ "${1:-}" = -o ]; do
+	[ $# -ge 2 ] || usage
+	OPTS=${OPTS:+$OPTS,}$2
 	shift 2
-fi
-[ $# -eq 2 ] || die "usage: zfs-mount [-o OPTIONS] DEVICE MOUNTPOINT"
+done
+[ $# -eq 2 ] || usage
 DEV=${1#/dev/}
 MP=$2
 
 [ "$(id -u)" = 0 ] || die "run this as root"
-# Only ever under /Volumes, and only a directory the daemon made.
-case $MP in
-/Volumes/*) ;;
-*) die "$MP is not under /Volumes" ;;
-esac
+# Only ever under /Volumes, also once symlinks are followed.
+valid_mp "$MP" || die "$MP is not a folder under /Volumes"
+[ -d "$MP" ] || die "there is no directory $MP"
+[ "$(cd "$MP" && pwd -P)" = "$MP" ] || die "$MP leads somewhere else"
 case $DEV in
-''|*/*|*[!A-Za-z0-9]*) die "bad device: $DEV" ;;
+''|*[!A-Za-z0-9]*) die "bad device: $DEV" ;;
 esac
 [ -c "/dev/$DEV" ] || die "there is no device /dev/$DEV"
-[ -d "$MP" ] || die "there is no directory $MP"
 
-# Options from the daemon that apply to datasets; the rest is for FAT and
-# UFS. The pool is imported read-only whatever was asked.
-ZOPTS=
-for o in $(echo "$OPTS" | tr ',' ' '); do
+# Options from the daemon that apply to ZFS; the rest is for FAT and UFS.
+# Read-only whatever was asked.
+ZOPTS=ro
+set -f
+IFS=,
+for o in $OPTS; do
 	case $o in
-	nosuid|noexec|noatime)
-		ZOPTS=${ZOPTS:+$ZOPTS,}$o ;;
+	nosuid|noexec|noatime) ZOPTS=$ZOPTS,$o ;;
 	esac
 done
+unset IFS
+set +f
 
-TMP=$(mktemp -d /tmp/zfs-mount.XXXXXX) || die "can't make a temporary folder"
-# Look at this one device only: a pool on another stick is not ours to take.
-mkdir "$TMP/scan" && ln -s "/dev/$DEV" "$TMP/scan/$DEV" ||
-    die "can't make a temporary folder"
-
-# The one importable pool on this device, and only if it is whole.
-zpool import -d "$TMP/scan" 2>/dev/null > "$TMP/import" </dev/null
-POOL=$(awk -v dev="$DEV" '
-    /^[ \t]*pool:/ { pool = $2; state = ""; inpool = 1; next }
-    /^[ \t]*state:/ { state = $2; next }
-    inpool && $1 == dev { found = pool }
-    inpool && $1 == dev && state != "ONLINE" { badstate = state }
-    END {
-	if (badstate != "") exit 3
-	if (found != "") print found
-    }' "$TMP/import")
-status=$?
-if [ "$status" = 3 ]; then
-	die "the pool on $DEV is not ONLINE; it is not mounted"
-fi
-[ -n "$POOL" ] || die "no importable ZFS pool on $DEV"
+make_tmp
+# The importable pool on this one device: a pool on another stick is not ours
+# to take. The kernel only opens a disk by its /dev path, so name that.
+zpool import -d "/dev/$DEV" > "$TMP/import" 2> "$TMP/err"
+DEV=$DEV awk '
+    /^[ \t]*pool: / {
+	name = $0; sub(/^[ \t]*pool: /, "", name)
+	id = state = ""; config = seen = 0; next
+    }
+    !config && /^[ \t]*id: / { id = $2; next }
+    !config && /^[ \t]*state: / {
+	state = $0; sub(/^[ \t]*state: /, "", state); next
+    }
+    /^[ \t]*config:/ { config = 1; next }
+    config && !seen && ($1 == ENVIRON["DEV"] ||
+	$1 == "/dev/" ENVIRON["DEV"]) {
+	seen = 1; print id "\t" state "\t" name
+    }' "$TMP/import" > "$TMP/found"
+case $(($(wc -l < "$TMP/found"))) in
+0)	die "no importable ZFS pool on $DEV: $(head -1 "$TMP/err")" ;;
+1)	;;
+*)	die "more than one ZFS pool on $DEV" ;;
+esac
+IFS=$TAB read -r ID HEALTH POOL < "$TMP/found"
+valid_guid "$ID" || die "no pool id for $DEV"
 valid_pool "$POOL" || die "bad pool name: $POOL"
+[ "$HEALTH" = ONLINE ] ||
+    die "the pool $POOL on $DEV is $HEALTH, not ONLINE; it is not mounted"
 
 # A pool of this name already imported is another pool: never take it over.
-if zpool list -H -o name "$POOL" >/dev/null 2>&1; then
-	die "a pool named $POOL is already imported"
-fi
+imported "$POOL"
+case $? in
+0)	die "a pool named $POOL is already imported" ;;
+1)	;;
+*)	die "can't tell whether $POOL is imported" ;;
+esac
 
-# Import: read-only, no datasets mounted, no cache file, under $MP as an
-# altroot. No -f and no -m: refused unless the pool is clean and complete.
-zpool import -d "$TMP/scan" -N -o readonly=on -o cachefile=none \
-    -R "$MP" "$POOL" </dev/null >/dev/null 2>"$TMP/err" ||
+# Import by id, so it is the pool just looked at. From here on, every way out
+# but the last exports it again (cleanup).
+IMPORTING=1
+zpool import -d "/dev/$DEV" -N -o readonly=on -o cachefile=none \
+    -R "$MP" "$ID" >/dev/null 2> "$TMP/err" ||
     die "can't import $POOL: $(head -1 "$TMP/err")"
+is_ours "$ID" "$POOL" "$MP" || die "$POOL did not import as asked: $WHY"
+# Before the mount, so that an imported pool always has a line, even if this
+# script is killed.
+state_update add "$ID" "$POOL" "$MP" "/dev/$DEV" ||
+    die "can't record $POOL; it is not mounted"
 
-# From here on, a failure exports the pool again.
-fail() {
-	zpool export "$POOL" </dev/null >/dev/null 2>&1
-	die "$*"
-}
-
-zfs list -H -r -t filesystem -o name,canmount,mounted,keystatus \
-    "$POOL" > "$TMP/list" 2>/dev/null </dev/null ||
-    fail "can't list the datasets of $POOL"
-while read -r name canmount mounted keystatus; do
-	[ "$canmount" = on ] || continue
-	[ "$mounted" = no ] || continue
-	# Encrypted and locked: skipped, and no prompt for the key.
-	case $keystatus in
-	-|available) ;;
-	*) continue ;;
-	esac
-	if [ -n "$ZOPTS" ]; then
-		zfs mount -o "$ZOPTS" "$name" </dev/null >/dev/null 2>&1
-	else
-		zfs mount "$name" </dev/null >/dev/null 2>&1
-	fi
-	if [ $? -ne 0 ] && [ "$name" = "$POOL" ]; then
-		fail "can't mount $POOL on $MP"
-	fi
-done < "$TMP/list"
-
-# The root dataset is the pool's own name, and it is the one on $MP.
-[ "$(zfs get -H -o value mounted "$POOL" </dev/null 2>/dev/null)" = yes ] ||
-    fail "$POOL is not mounted on $MP"
+# The root dataset has the pool's name. It is mounted here explicitly, because
+# its own mountpoint property would put it on $MP/$POOL, or nowhere.
+mount -t zfs -o "$ZOPTS" "$POOL" "$MP" 2> "$TMP/err" ||
+    die "can't mount $POOL on $MP: $(head -1 "$TMP/err")"
+mount -t zfs 2>/dev/null | W="$POOL on $MP (" awk '
+    index($0, ENVIRON["W"]) == 1 { ok = 1 }
+    END { exit !ok }' || die "$POOL is not mounted on $MP"
+IMPORTING=
 exit 0
