@@ -419,6 +419,33 @@ mount_point_create(const struct da_disk *disk, char *path, size_t len)
 /* --- already mounted? ----------------------------------------------------- */
 
 /*
+ * Pools imported by a mount helper that exports on unmount. The mount is
+ * not of the disk (its source is the pool's name), so the record is what
+ * ties the mount point to the disk, and the unmount to the export.
+ */
+#define DA_POOL_MOUNTS	16
+struct da_pool_mount {
+	int	used;
+	char	mountpoint[MAXPATHLEN];
+	char	id[MAXPATHLEN];		/* the disk it was mounted for */
+	char	pool[256];		/* the pool's name, from statfs */
+	char	helper[MAXPATHLEN];	/* its export: helper -e POOL */
+};
+static struct da_pool_mount g_pool_mounts[DA_POOL_MOUNTS];
+
+static struct da_pool_mount *
+pool_mount_for_disk(const char *id)
+{
+	int i;
+
+	for (i = 0; i < DA_POOL_MOUNTS; i++)
+		if (g_pool_mounts[i].used &&
+		    strcmp(g_pool_mounts[i].id, id) == 0)
+			return (&g_pool_mounts[i]);
+	return (NULL);
+}
+
+/*
  * Apple's probe callback checks getmntinfo before the mount stage. Here
  * the mount refresh (DAVolume.c) normally has set DAVolumePath already;
  * this is the last check before running mount(8): any mount whose source
@@ -430,6 +457,7 @@ mounted_elsewhere(const struct da_disk *disk, char *on, size_t len)
 {
 	struct statfs *list;
 	struct stat dst, mst;
+	struct da_pool_mount *rec;
 	int i, j, n, have_dst;
 
 	have_dst = stat(disk->id, &dst) == 0 && S_ISCHR(dst.st_mode);
@@ -450,6 +478,14 @@ mounted_elsewhere(const struct da_disk *disk, char *on, size_t len)
 			return (1);
 		}
 	}
+	/* A pool mounted for this disk: its source is the pool's name. */
+	rec = pool_mount_for_disk(disk->id);
+	if (rec != NULL)
+		for (i = 0; i < n; i++)
+			if (strcmp(list[i].f_mntonname, rec->mountpoint) == 0) {
+				(void)strlcpy(on, rec->mountpoint, len);
+				return (1);
+			}
 	return (0);
 }
 
@@ -613,9 +649,105 @@ struct da_mount_context {
 	uint64_t	 serial;
 	char		 mountpoint[MAXPATHLEN];
 	int		 made;		/* the daemon created mountpoint */
+	char		 export_exec[MAXPATHLEN]; /* FSExportOnUnmount helper */
 	DAMountCallback	 callback;
 	void		*context;
 };
+
+/* Record the pool that mount_done's successful mount of ctx brought up. */
+static void
+pool_mount_record(const struct da_mount_context *ctx)
+{
+	struct statfs sf;
+	struct da_pool_mount *slot = NULL;
+	char *slash;
+	int i;
+
+	for (i = 0; i < DA_POOL_MOUNTS && slot == NULL; i++)
+		if (!g_pool_mounts[i].used)
+			slot = &g_pool_mounts[i];
+	if (slot == NULL) {
+		DALog("DA-MOUNT: %s: no room to record the pool on \"%s\"",
+		    ctx->id, ctx->mountpoint);
+		return;
+	}
+	if (statfs(ctx->mountpoint, &sf) != 0) {
+		DALog("DA-MOUNT: %s: can't look at \"%s\": %s", ctx->id,
+		    ctx->mountpoint, strerror(errno));
+		return;
+	}
+	/* The root dataset's name is "pool", and its children "pool/x". */
+	(void)strlcpy(slot->pool, sf.f_mntfromname, sizeof(slot->pool));
+	slash = strchr(slot->pool, '/');
+	if (slash != NULL)
+		*slash = '\0';
+	if (slot->pool[0] == '\0') {
+		DALog("DA-MOUNT: %s: \"%s\" has no pool name", ctx->id,
+		    ctx->mountpoint);
+		return;
+	}
+	slot->used = 1;
+	(void)strlcpy(slot->mountpoint, ctx->mountpoint,
+	    sizeof(slot->mountpoint));
+	(void)strlcpy(slot->id, ctx->id, sizeof(slot->id));
+	(void)strlcpy(slot->helper, ctx->export_exec, sizeof(slot->helper));
+}
+
+/*
+ * The pool on `path` is unmounted: export it, as its helper was asked to
+ * on mount. Called on the daemon queue after a client's successful
+ * unmount. Export is asynchronous, and it never forces.
+ */
+static void pool_export_done(int status, const char *output, void *context);
+
+void
+DAMountPoolExportAfterUnmount(const char *path)
+{
+	struct da_pool_mount *rec;
+	char *pool, *helper, *argv[4];
+	int i;
+
+	for (i = 0; i < DA_POOL_MOUNTS; i++)
+		if (g_pool_mounts[i].used &&
+		    strcmp(g_pool_mounts[i].mountpoint, path) == 0)
+			break;
+	if (i == DA_POOL_MOUNTS)
+		return;
+	rec = &g_pool_mounts[i];
+	/* Forget it now: the mount point is gone, whatever the export does. */
+	rec->used = 0;
+	pool = strdup(rec->pool);
+	helper = strdup(rec->helper);
+	if (pool == NULL || helper == NULL) {
+		free(pool);
+		free(helper);
+		DALog("DA-MOUNT: out of memory exporting pool %s", rec->pool);
+		return;
+	}
+	argv[0] = helper;
+	argv[1] = "-e";
+	argv[2] = pool;
+	argv[3] = NULL;
+	DALog("DA-MOUNT: exporting pool %s after unmount of \"%s\"", pool,
+	    path);
+	DACommandExecute(argv, kDACommandExecuteOptionCaptureStderr, g_queue,
+	    pool_export_done, pool);
+	free(helper);
+}
+
+static void
+pool_export_done(int status, const char *output, void *context)
+{
+	char *pool = context;
+
+	if (status != 0)
+		DALog("DA-MOUNT: pool %s was not exported (status %d)%s%s; "
+		    "it stays imported", pool, status,
+		    output[0] != '\0' ? ": " : "", output);
+	else
+		DALog("DA-MOUNT: pool %s exported", pool);
+	free(pool);
+}
 
 static void
 mount_finish(struct da_mount_context *ctx, int status)
@@ -655,6 +787,8 @@ mount_done(int status, const char *output, void *context)
 	if (mp != NULL)
 		mp->inflight = 0;
 	DALog("DA-MOUNT: %s mounted on \"%s\"", ctx->id, ctx->mountpoint);
+	if (ctx->export_exec[0] != '\0')
+		pool_mount_record(ctx);
 	/*
 	 * The kernel's VQ_MOUNT reaches DAVolume.c too; refreshing here makes
 	 * DAVolumePath appear before the caller's callback runs.
@@ -889,6 +1023,9 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 	ctx->serial = disk->serial;
 	ctx->callback = callback;
 	ctx->context = context;
+	if (fs->export_on_unmount && fs->mount_exec != NULL)
+		(void)strlcpy(ctx->export_exec, fs->mount_exec,
+		    sizeof(ctx->export_exec));
 
 	/* 6: the mount point. */
 	if (mountpoint != NULL)

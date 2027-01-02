@@ -469,6 +469,7 @@ unmount_complete(struct da_request *request, int status)
 		    request->disk_id, request->path,
 		    (request->options & kDADiskUnmountOptionForce) ?
 		    " (forced)" : "");
+		DAMountPoolExportAfterUnmount(request->path);
 		DAMountRemoveMountPoint(request->path);
 		if (disk != NULL && disk->volume_only) {
 			/* A mount and nothing else: the disk goes with it. */

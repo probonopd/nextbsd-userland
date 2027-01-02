@@ -20,7 +20,7 @@ CFLAGS+=	-Wmissing-prototypes -Wpointer-arith
 LIBADD+=	md ufs
 
 FSDIR=		/System/Library/Filesystems
-.for _fs in msdos exfat ntfs ufs cd9660 udf
+.for _fs in msdos exfat ntfs ufs cd9660 udf zfs
 SYMLINKS+=	${BINDIR}/${PROG} ${FSDIR}/${_fs}.fs/Contents/Resources/${_fs}.util
 .endfor
 

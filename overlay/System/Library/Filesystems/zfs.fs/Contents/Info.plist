@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  zfs.fs: the NextBSD ZFS pool bundle (removable media only).
+  Apple's bundle layout. CFBundleName is the NextBSD vfs type, which
+  diskarbitrationd uses as DAVolumeKind. Contents/Resources/zfs.util is a
+  symlink to /usr/libexec/fsutil; Contents/Resources/zfs-mount is the
+  mount helper: diskarbitrationd passes it to mount(8) as mountprog, and it
+  imports the pool read-only under /Volumes. FSExportOnUnmount makes the
+  daemon export the pool again when it is unmounted.
+
+  Only removable media match (Removable true): a ZFS pool on the system's
+  own disks is never imported automatically.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.nextbsd.filesystems.zfs</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>zfs</string>
+	<key>CFBundlePackageType</key>
+	<string>fs  </string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1.0</string>
+	<key>FSImplementation</key>
+	<array>
+		<string>kernel</string>
+	</array>
+	<key>FSMediaTypes</key>
+	<dict>
+		<key>516E7CBA-6ECF-11D6-8FF8-00022D09712B</key>
+		<dict>
+			<key>FSMediaProperties</key>
+			<dict>
+				<key>Content Hint</key>
+				<string>516E7CBA-6ECF-11D6-8FF8-00022D09712B</string>
+				<key>Leaf</key>
+				<true/>
+				<key>Removable</key>
+				<true/>
+			</dict>
+			<key>FSProbeArguments</key>
+			<string>-p</string>
+			<key>FSProbeExecutable</key>
+			<string>zfs.util</string>
+			<key>FSProbeOrder</key>
+			<integer>1000</integer>
+		</dict>
+		<key>Partitionless</key>
+		<dict>
+			<key>FSMediaProperties</key>
+			<dict>
+				<key>Leaf</key>
+				<true/>
+				<key>Removable</key>
+				<true/>
+				<key>Whole</key>
+				<true/>
+			</dict>
+			<key>FSProbeArguments</key>
+			<string>-p</string>
+			<key>FSProbeExecutable</key>
+			<string>zfs.util</string>
+			<key>FSProbeOrder</key>
+			<integer>4000</integer>
+		</dict>
+	</dict>
+	<key>FSPersonalities</key>
+	<dict>
+		<key>ZFS</key>
+		<dict>
+			<key>FSName</key>
+			<string>ZFS pool</string>
+			<key>FSMountExecutable</key>
+			<string>zfs-mount</string>
+			<key>FSMountArguments</key>
+			<string></string>
+			<key>FSExportOnUnmount</key>
+			<true/>
+		</dict>
+	</dict>
+</dict>
+</plist>

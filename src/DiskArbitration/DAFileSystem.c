@@ -85,6 +85,38 @@ resolve_exec(const char *bundle, const char *name)
 	return (path);
 }
 
+/* The first personality's boolean under `key`; 0 if absent. */
+static int
+personality_flag(CFDictionaryRef info, CFStringRef key)
+{
+	CFDictionaryRef pers;
+	CFIndex i, n;
+	const void **vals;
+	int flag = 0;
+
+	pers = CFDictionaryGetValue(info, CFSTR("FSPersonalities"));
+	if (pers == NULL || CFGetTypeID(pers) != CFDictionaryGetTypeID())
+		return (0);
+	n = CFDictionaryGetCount(pers);
+	vals = calloc((size_t)n + 1, sizeof(*vals));
+	if (vals == NULL)
+		return (0);
+	CFDictionaryGetKeysAndValues(pers, NULL, vals);
+	for (i = 0; i < n; i++) {
+		CFTypeRef v;
+
+		if (CFGetTypeID(vals[i]) != CFDictionaryGetTypeID())
+			continue;
+		v = CFDictionaryGetValue(vals[i], key);
+		if (v != NULL && CFGetTypeID(v) == CFBooleanGetTypeID()) {
+			flag = CFBooleanGetValue(v);
+			break;
+		}
+	}
+	free(vals);
+	return (flag);
+}
+
 /* The first personality's executable under `key`, resolved. */
 static char *
 personality_exec(const char *bundle, CFDictionaryRef info, CFStringRef key)
@@ -121,7 +153,7 @@ load_bundle(const char *bundle, struct da_probe_candidate **list,
 	CFDictionaryRef info, types;
 	CFArrayRef impl;
 	char path[MAXPATHLEN], *kind, *repair, *mount;
-	int user_impl = 0;
+	int user_impl = 0, export_on_unmount;
 	const void **vals;
 	CFIndex i, n;
 
@@ -142,6 +174,8 @@ load_bundle(const char *bundle, struct da_probe_candidate **list,
 	}
 	repair = personality_exec(bundle, info, CFSTR("FSRepairExecutable"));
 	mount = personality_exec(bundle, info, CFSTR("FSMountExecutable"));
+	export_on_unmount = personality_flag(info,
+	    CFSTR("FSExportOnUnmount"));
 	impl = CFDictionaryGetValue(info, CFSTR("FSImplementation"));
 	if (impl != NULL && CFGetTypeID(impl) == CFArrayGetTypeID() &&
 	    CFArrayContainsValue(impl, CFRangeMake(0, CFArrayGetCount(impl)),
@@ -194,6 +228,7 @@ load_bundle(const char *bundle, struct da_probe_candidate **list,
 		c->repair_exec = repair != NULL ? strdup(repair) : NULL;
 		c->mount_exec = mount != NULL ? strdup(mount) : NULL;
 		c->user_impl = user_impl;
+		c->export_on_unmount = export_on_unmount;
 		order = CFDictionaryGetValue(t, CFSTR("FSProbeOrder"));
 		if (order != NULL && CFGetTypeID(order) == CFNumberGetTypeID())
 			(void)CFNumberGetValue(order, kCFNumberIntType, &ord);
@@ -352,6 +387,7 @@ candidate_copy(struct da_probe_candidate *o, const struct da_probe_candidate *c)
 	o->user_impl = c->user_impl;
 	o->order = c->order;
 	o->autodiskmount = c->autodiskmount;
+	o->export_on_unmount = c->export_on_unmount;
 	o->properties = CFRetain(c->properties);
 }
 

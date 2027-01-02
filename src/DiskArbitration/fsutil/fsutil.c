@@ -60,6 +60,8 @@ static const struct fstype {
 	{ "ufs",	"ufs",		"/sbin/fsck_ufs" },
 	{ "cd9660",	"cd9660",	NULL },
 	{ "udf",	"udf",		NULL },
+	/* A pool: fstyp names it "zfs". No repair tool, and no dirty flag. */
+	{ "zfs",	"zfs",		NULL },
 };
 
 /* Namespace for the name-based -k UUIDs (fixed, NextBSD-local). */
@@ -400,7 +402,11 @@ cmd_verify(const struct fstype *ft, const char *dev)
 		 */
 		clean = 0;
 	} else {
-		clean = 1;			/* cd9660, udf: read-only media */
+		/*
+		 * cd9660, udf: read-only media. zfs: no dirty flag to read;
+		 * the import by zfs-mount refuses a pool that is not clean.
+		 */
+		clean = 1;
 	}
 	if (clean < 0)
 		return (FSUR_IO_FAIL);
@@ -439,7 +445,7 @@ main(int argc, char **argv)
 			ft = &fstypes[i];
 	if (ft == NULL) {
 		fprintf(stderr, "fsutil: run as <name>.util "
-		    "(msdos, exfat, ntfs, ufs, cd9660, udf)\n");
+		    "(msdos, exfat, ntfs, ufs, cd9660, udf, zfs)\n");
 		return (FSUR_INVAL);
 	}
 	if (argc < 3 || argv[1][0] != '-' || argv[1][1] == '\0' ||

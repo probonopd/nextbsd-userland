@@ -23,6 +23,8 @@ struct da_probe_candidate {
 	int		user_impl;	/* FSImplementation says "user" (FUSE) */
 	int		order;		/* FSProbeOrder */
 	int		autodiskmount;	/* 0 when the entry says autodiskmount=false */
+	int		export_on_unmount; /* FSExportOnUnmount: the mount helper
+					    * exports its pool on unmount */
 	CFDictionaryRef	properties;	/* FSMediaProperties */
 };
 

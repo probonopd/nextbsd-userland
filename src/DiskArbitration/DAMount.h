@@ -74,6 +74,14 @@ void	DAMountPointListRefresh(const char *const *mounted, int count);
  */
 void	DAMountRemoveMountPoint(const char *path);
 
+/*
+ * A client unmounted `path` successfully. If a mount helper with
+ * FSExportOnUnmount brought up a pool there (zfs-mount), export that pool
+ * without -f, so the removable media can be taken out. Asynchronous; a
+ * pool that is still in use stays imported, and is logged as such.
+ */
+void	DAMountPoolExportAfterUnmount(const char *path);
+
 /* --- per-filesystem helper table (DAMountHelper.c) ------------------------ */
 
 struct da_mount_args {
