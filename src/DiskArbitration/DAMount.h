@@ -82,6 +82,18 @@ void	DAMountRemoveMountPoint(const char *path);
  */
 void	DAMountPoolExportAfterUnmount(const char *path);
 
+/*
+ * The disk `disk` has gone (DAGeom.c): force-unmount every mount of it, and
+ * force-export the pool imported from it. Called before it leaves the list.
+ */
+void	DAMountDisappeared(const struct da_disk *disk);
+
+/*
+ * Startup: export, with force, the pools left imported under /Volumes by an
+ * earlier run whose disks are gone. Asynchronous; logged either way.
+ */
+void	DAMountSweepStalePools(void);
+
 /* --- per-filesystem helper table (DAMountHelper.c) ------------------------ */
 
 struct da_mount_args {

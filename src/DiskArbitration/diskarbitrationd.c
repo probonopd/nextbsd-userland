@@ -155,6 +155,8 @@ main(int argc, char **argv)
 		DAGeomInit(da_queue);
 		DAVolumeInit(da_queue);
 		DAProbeInit(da_queue);
+		/* After DAMountInit: the sweep runs its helper on da_queue. */
+		DAMountSweepStalePools();
 	}
 
 	/*

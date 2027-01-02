@@ -11,6 +11,13 @@
 #
 # To export a pool that was imported this way (diskarbitrationd, on unmount):
 #     zfs-mount -e POOL
+# To force-export one whose device has gone (diskarbitrationd, on removal;
+# the daemon only asks for pools it imported itself):
+#     zfs-mount -x POOL
+# To export, with force, the pools left imported under /Volumes that are not
+# ONLINE (diskarbitrationd, at startup; the system's own pools are never
+# under /Volumes, so they are never touched):
+#     zfs-mount -s
 #
 # What it never does: import with -f (a pool last used by another system),
 # with -m (a pool with a missing device), set a property, scrub, or repair.
@@ -48,6 +55,39 @@ if [ "${1:-}" = -e ]; then
 	# No -f: a pool that is still in use stays imported, and is not lost.
 	zpool export "$POOL" </dev/null ||
 	    die "can't export $POOL: it is in use"
+	exit 0
+fi
+
+# --- force export of a pool whose device has gone -------------------------
+if [ "${1:-}" = -x ]; then
+	[ $# -eq 2 ] || die "usage: zfs-mount -x POOL"
+	POOL=$2
+	valid_pool "$POOL" || die "bad pool name: $POOL"
+	[ "$(id -u)" = 0 ] || die "run this as root"
+	zpool list -H -o name "$POOL" >/dev/null 2>&1 || exit 0
+	# Force: the datasets are unmounted, and the missing device is given up.
+	# Nothing is written to a device that is not there.
+	zpool export -f "$POOL" </dev/null ||
+	    die "can't force export $POOL"
+	exit 0
+fi
+
+# --- startup sweep: stale pools left under /Volumes -----------------------
+if [ "${1:-}" = -s ]; then
+	[ $# -eq 1 ] || die "usage: zfs-mount -s"
+	[ "$(id -u)" = 0 ] || die "run this as root"
+	TMP=$(mktemp -d /tmp/zfs-mount.XXXXXX) || die "can't make a temporary folder"
+	mount -t zfs 2>/dev/null |
+	    awk '$2 == "on" && $3 ~ /^\/Volumes\// { print $1 }' |
+	    sort -u > "$TMP/mounts"
+	while read -r src; do
+		POOL=${src%%/*}
+		valid_pool "$POOL" || continue
+		health=$(zpool list -H -o health "$POOL" 2>/dev/null) || continue
+		[ "$health" = ONLINE ] && continue
+		echo "zfs-mount: $POOL is $health and under /Volumes: exporting it"
+		zpool export -f "$POOL" </dev/null || echo "zfs-mount: can't export $POOL" >&2
+	done < "$TMP/mounts"
 	exit 0
 fi
 

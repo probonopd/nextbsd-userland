@@ -749,6 +749,99 @@ pool_export_done(int status, const char *output, void *context)
 	free(pool);
 }
 
+/* The mount helper that exports pools at startup and on removal (zfs.fs). */
+#define DA_POOL_HELPER \
+    "/System/Library/Filesystems/zfs.fs/Contents/Resources/zfs-mount"
+
+/*
+ * The disk `disk` has gone (DAGeom.c). Its mounts can't be unmounted
+ * politely, and a pool imported from it can't be exported: force both.
+ * The mount points are taken from the kernel's list first, because an
+ * unmount invalidates it. Nothing is written to the disk.
+ */
+void
+DAMountDisappeared(const struct da_disk *disk)
+{
+	struct da_pool_mount *rec;
+	struct statfs *list;
+	char paths[DA_POOL_MOUNTS][MAXPATHLEN];
+	int i, j, n, count = 0;
+
+	n = getmntinfo(&list, MNT_NOWAIT);
+	for (i = 0; i < n && count < DA_POOL_MOUNTS; i++) {
+		const char *from = list[i].f_mntfromname;
+		int match = strcmp(from, disk->id) == 0;
+
+		for (j = 0; !match && j < DA_DISK_LINK_MAX &&
+		    disk->device_link[j] != NULL; j++)
+			match = strcmp(from, disk->device_link[j]) == 0;
+		if (!match && (rec = pool_mount_for_disk(disk->id)) != NULL)
+			match = strcmp(list[i].f_mntonname, rec->mountpoint) == 0;
+		if (match)
+			(void)strlcpy(paths[count++], list[i].f_mntonname,
+			    sizeof(paths[0]));
+	}
+	for (i = 0; i < count; i++) {
+		DALog("DA-MOUNT: %s is gone: force-unmounting \"%s\"",
+		    disk->id, paths[i]);
+		if (unmount(paths[i], MNT_FORCE) != 0)
+			DALog("DA-MOUNT: %s: force unmount of \"%s\" failed: %s",
+			    disk->id, paths[i], strerror(errno));
+		else
+			DAMountRemoveMountPoint(paths[i]);
+	}
+	/* The pool imported from the disk, if any: force-export it. */
+	while ((rec = pool_mount_for_disk(disk->id)) != NULL) {
+		char *pool = strdup(rec->pool), *helper = strdup(rec->helper);
+		char *argv[4];
+
+		rec->used = 0;
+		if (pool == NULL || helper == NULL) {
+			free(pool);
+			free(helper);
+			DALog("DA-MOUNT: out of memory exporting pool");
+			return;
+		}
+		argv[0] = helper;
+		argv[1] = "-x";
+		argv[2] = pool;
+		argv[3] = NULL;
+		DALog("DA-MOUNT: %s is gone: force-exporting pool %s", disk->id,
+		    pool);
+		DACommandExecute(argv, kDACommandExecuteOptionCaptureStderr,
+		    g_queue, pool_export_done, pool);
+		free(helper);
+	}
+}
+
+static void
+sweep_done(int status, const char *output, void *context __unused)
+{
+	if (status != 0)
+		DALog("DA-MOUNT: startup sweep of stale pools failed (status "
+		    "%d)%s%s", status, output[0] != '\0' ? ": " : "", output);
+	else if (output[0] != '\0')
+		DALog("DA-MOUNT: startup sweep: %s", output);
+}
+
+/*
+ * Startup: pools left imported under /Volumes by an earlier run of this
+ * daemon, whose disks are gone. The helper exports only those not ONLINE.
+ */
+void
+DAMountSweepStalePools(void)
+{
+	char *argv[3];
+
+	if (access(DA_POOL_HELPER, X_OK) != 0)
+		return;
+	argv[0] = (char *)DA_POOL_HELPER;
+	argv[1] = "-s";
+	argv[2] = NULL;
+	DACommandExecute(argv, kDACommandExecuteOptionCaptureStderr, g_queue,
+	    sweep_done, NULL);
+}
+
 static void
 mount_finish(struct da_mount_context *ctx, int status)
 {

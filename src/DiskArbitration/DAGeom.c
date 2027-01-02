@@ -21,6 +21,7 @@
  */
 #include "DAGeom.h"
 #include "DADisk.h"
+#include "DAMount.h"
 #include "DAStage.h"
 #include "DAVolume.h"
 #include "da_iokit_subscribe.h"
@@ -612,12 +613,14 @@ restart:
 		TAILQ_FOREACH(d, &gDADiskList, link) {
 			if (d->whole == disk) {
 				DALog("DA-DISK-GONE: %s", d->id);
+				DAMountDisappeared(d);
 				DADiskListRemove(d);
 				goto restart;
 			}
 		}
 	}
 	DALog("DA-DISK-GONE: %s", disk->id);
+	DAMountDisappeared(disk);
 	DADiskListRemove(disk);
 }
 
