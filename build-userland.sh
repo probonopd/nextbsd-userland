@@ -1182,13 +1182,13 @@ echo "==> libDiskArbitration built"
 # installed once and symlinked into each bundle. The Info.plists come from
 # overlay/System/Library/Filesystems.
 comp "fsutil (filesystem bundle helper)"
-for fs in msdos exfat ntfs ufs cd9660 udf; do
+for fs in msdos exfat ntfs ufs cd9660 udf zfs; do
     mkdir -p "$DESTDIR/System/Library/Filesystems/$fs.fs/Contents/Resources"
 done
 mkdir -p "$DESTDIR/usr/libexec"
 run_buildenv "make -C $SRC/DiskArbitration/fsutil DESTDIR=$DESTDIR SYSROOT=$SYSROOT all install"
 test -x "$DESTDIR/usr/libexec/fsutil" || { echo "FAIL: /usr/libexec/fsutil not installed"; exit 1; }
-for fs in msdos exfat ntfs ufs cd9660 udf; do
+for fs in msdos exfat ntfs ufs cd9660 udf zfs; do
     test -L "$DESTDIR/System/Library/Filesystems/$fs.fs/Contents/Resources/$fs.util" || { echo "FAIL: $fs.util link missing"; exit 1; }
 done
 echo "==> fsutil built"

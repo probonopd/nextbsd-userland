@@ -6,11 +6,17 @@
   diskarbitrationd uses as DAVolumeKind. Contents/Resources/zfs.util is a
   symlink to /usr/libexec/fsutil; Contents/Resources/zfs-mount is the
   mount helper: diskarbitrationd passes it to mount(8) as mountprog, and it
-  imports the pool read-only under /Volumes. FSExportOnUnmount makes the
+  imports the pool read-only and mounts its root dataset under /Volumes. FSExportOnUnmount makes the
   daemon export the pool again when it is unmounted.
 
   Only removable media match (Removable true): a ZFS pool on the system's
   own disks is never imported automatically.
+
+  Media types: 516E7CBA-... is FreeBSD's freebsd-zfs partition.
+  6A898CC3-... is the Solaris /usr and Apple ZFS type, which OpenZFS on
+  Linux gives the partition it makes on a whole disk. That one has not been
+  tried with a real Linux stick here. A pool that was not exported on the
+  other system is refused either way.
 -->
 <plist version="1.0">
 <dict>
@@ -40,6 +46,24 @@
 			<dict>
 				<key>Content Hint</key>
 				<string>516E7CBA-6ECF-11D6-8FF8-00022D09712B</string>
+				<key>Leaf</key>
+				<true/>
+				<key>Removable</key>
+				<true/>
+			</dict>
+			<key>FSProbeArguments</key>
+			<string>-p</string>
+			<key>FSProbeExecutable</key>
+			<string>zfs.util</string>
+			<key>FSProbeOrder</key>
+			<integer>1000</integer>
+		</dict>
+		<key>6A898CC3-1DD2-11B2-99A6-080020736631</key>
+		<dict>
+			<key>FSMediaProperties</key>
+			<dict>
+				<key>Content Hint</key>
+				<string>6A898CC3-1DD2-11B2-99A6-080020736631</string>
 				<key>Leaf</key>
 				<true/>
 				<key>Removable</key>
