@@ -12,6 +12,9 @@
  *     its _deviceLink aliases, since NextBSD mounts /dev/ufs/ROOTFS rather
  *     than /dev/vtbd0p3) sets DAVolumePath on that disk; this is how a
  *     #195 mount completes;
+ *   - a ZFS pool the daemon mounted from a disk has the pool's name as its
+ *     source; DAMount.c knows the disk, and DAVolumePath goes on that one, so
+ *     a stick and its pool are one disk to clients;
  *   - any other mount, except devfs and union ones (Apple's two skips;
  *     NextBSD adds unionfs, its live-media root), becomes a disk of its
  *     own (DADiskCreateFromVolumePath);
@@ -209,6 +212,7 @@ DAVolumeRefresh(void)
 	struct statfs *list;
 	struct da_disk *disk;
 	char id[MAXPATHLEN + 32], have[MAXPATHLEN];
+	const char *pool_disk;
 	int i, n;
 
 	n = getmntinfo(&list, MNT_NOWAIT);
@@ -240,6 +244,22 @@ DAVolumeRefresh(void)
 		if (strncmp(fs->f_mntfromname, _PATH_DEV,
 		    sizeof(_PATH_DEV) - 1) == 0)
 			disk = DADiskListFindMedia(fs->f_mntfromname);
+		else if (DAMountPoolDisk(fs->f_mntonname, fs->f_mntfromname,
+		    &pool_disk)) {
+			/*
+			 * Never a disk of its own. While it is being mounted
+			 * or exported, or its disk is not (or no longer) in
+			 * the list, it is nobody's.
+			 */
+			if (pool_disk != NULL)
+				disk = DADiskListFind(pool_disk);
+			if (disk == NULL || disk->volume_only) {
+				DALogDebug("DA-VOLUME: pool %s on %s has no "
+				    "disk now", fs->f_mntfromname,
+				    fs->f_mntonname);
+				continue;
+			}
+		}
 		if (disk == NULL) {
 			volume_id(fs, id, sizeof(id));
 			disk = DADiskListFind(id);
