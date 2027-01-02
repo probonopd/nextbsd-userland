@@ -442,8 +442,19 @@ struct da_pool_mount {
 	char	id[MAXPATHLEN];		/* the disk it was mounted for */
 	char	pool[256];		/* the pool's name, from statfs */
 	char	helper[MAXPATHLEN];	/* its export: helper -e POOL MP */
+	DAMountPoolCallback	waiter;	/* told when the export is over */
+	void	*waiter_context;
 };
 static struct da_pool_mount g_pool_mounts[DA_POOL_MOUNTS];
+
+/* The mount helper's exit status for a pool that another system used last. */
+#define DA_POOL_FOREIGN	77
+
+/*
+ * The mount helper's option to import such a pool all the same, read-only. Only
+ * DAMountWithArguments adds it, for a client; from anywhere else it is dropped.
+ */
+#define DA_POOL_FORCE_OPTION	"forceimport"
 
 /* The mount helper's list of the pools it imported (zfs-mount, zfs.fs). */
 #define DA_POOL_STATE	"/var/run/diskarbitrationd.zfs"
@@ -823,6 +834,17 @@ pool_export(struct da_pool_mount *rec, int force)
 	    pool_export_done, rec);
 }
 
+/* Tell who waits for the export of `rec`, if anyone does. */
+static void
+pool_export_tell(struct da_pool_mount *rec, int status)
+{
+	DAMountPoolCallback waiter = rec->waiter;
+
+	rec->waiter = NULL;
+	if (waiter != NULL)
+		waiter(status, rec->waiter_context);
+}
+
 static void
 pool_export_done(int status, const char *output, void *context)
 {
@@ -840,45 +862,90 @@ pool_export_done(int status, const char *output, void *context)
 		}
 		rec->state = DA_POOL_FAILED;
 		rec->restage = 0;
+		pool_export_tell(rec, EBUSY);
 		return;
 	}
 	DALog("DA-MOUNT: %s: pool %s exported", rec->id, rec->pool);
 	rec->state = DA_POOL_FREE;
 	/* -x unmounted it: let the mount point and DAVolumePath go. */
 	DAVolumeRefresh();
-	if (!rec->restage)
-		return;
 	/* The disk came back meanwhile and was refused: mount it now. */
-	disk = DADiskListFind(rec->id);
+	disk = rec->restage ? DADiskListFind(rec->id) : NULL;
 	if (disk != NULL && !disk->volume_only && DADiskGetDescription(disk,
 	    kDADiskDescriptionVolumePathKey) == NULL) {
 		disk->state &= ~kDADiskStateStagedMount;
 		DAStageSignal();
 	}
+	pool_export_tell(rec, 0);
+}
+
+/* Export the pool of `rec`, unless that runs already, and tell `callback`. */
+static void
+pool_export_wait(struct da_pool_mount *rec, DAMountPoolCallback callback,
+    void *context)
+{
+	if (rec->waiter != NULL) {
+		/* Requests on a disk run one by one, so never; but never lie. */
+		callback(EBUSY, context);
+		return;
+	}
+	rec->waiter = callback;
+	rec->waiter_context = context;
+	if (rec->state != DA_POOL_EXPORTING)
+		pool_export(rec, rec->gone);
 }
 
 /*
  * The pool on `path` is unmounted: export it, as its helper was asked to
  * on mount. Called on the daemon queue after a client's successful
- * unmount. Export is asynchronous.
+ * unmount, whose answer waits for `callback`.
  */
-void
-DAMountPoolExportAfterUnmount(const char *path)
+int
+DAMountPoolExportAfterUnmount(const char *path, DAMountPoolCallback callback,
+    void *context)
 {
 	struct da_pool_mount *rec = NULL;
 	int i;
 
 	/* A failed export may have left an older record for this path. */
 	for (i = 0; i < DA_POOL_MOUNTS; i++) {
-		if ((g_pool_mounts[i].state != DA_POOL_MOUNTED &&
-		    g_pool_mounts[i].state != DA_POOL_FAILED) ||
+		if (g_pool_mounts[i].state == DA_POOL_FREE ||
+		    g_pool_mounts[i].state == DA_POOL_MOUNTING ||
 		    strcmp(g_pool_mounts[i].mountpoint, path) != 0)
 			continue;
 		if (rec == NULL || g_pool_mounts[i].state == DA_POOL_MOUNTED)
 			rec = &g_pool_mounts[i];
 	}
-	if (rec != NULL)
-		pool_export(rec, rec->gone);
+	if (rec == NULL)
+		return (0);
+	pool_export_wait(rec, callback, context);
+	return (1);
+}
+
+int
+DAMountPoolExportForDisk(const char *id, DAMountPoolCallback callback,
+    void *context)
+{
+	struct da_pool_mount *rec;
+	int i;
+
+	for (i = 0; i < DA_POOL_MOUNTS; i++) {
+		rec = &g_pool_mounts[i];
+		/* Of one whose disk went, the disk here now knows nothing. */
+		if (rec->state == DA_POOL_FREE ||
+		    rec->state == DA_POOL_MOUNTING || rec->gone ||
+		    strcmp(rec->id, id) != 0)
+			continue;
+		pool_export_wait(rec, callback, context);
+		return (1);
+	}
+	return (0);
+}
+
+int
+DAMountPoolIsMounting(const char *id)
+{
+	return (pool_mount_for_disk(id, DA_POOL_MOUNTING) != NULL);
 }
 
 /* A forced unmount of a mount whose disk has gone: copies, for the worker. */
@@ -1152,6 +1219,19 @@ mount_done(int status, const char *output, void *context)
 		pool_status = pool_mount_done(ctx->pool, status, disk != NULL,
 		    replaced);
 
+	if (ctx->pool != NULL) {
+		/* Before the disk appears, so that its appearance says why. */
+		if (disk != NULL)
+			DADiskSetDescriptionString(disk,
+			    kDADiskDescriptionVolumeMountRefusalKey,
+			    status == DA_POOL_FOREIGN ?
+			    kDAVolumeMountRefusalForeign :
+			    status != 0 || pool_status != 0 ?
+			    kDAVolumeMountRefusalUnhealthy : NULL);
+		/* An eject may wait for this (DARequest.c). */
+		DAStageSignal();
+	}
+
 	mp = ctx->made ? mount_point_find(ctx->mountpoint) : NULL;
 	if (status != 0) {
 		DALog("DA-MOUNT: %s mount on \"%s\" failed (status %d)%s%s",
@@ -1201,7 +1281,7 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 	CFDictionaryRef map;
 	CFTypeRef mapauto = NULL;
 	const char *vfs;
-	int status = 0, force = 0, trusted, decided;
+	int status = 0, force = 0, forceimport, trusted, decided;
 	uid_t uid;
 	gid_t gid;
 
@@ -1267,6 +1347,13 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 		free(copy);
 	}
 
+	/*
+	 * A pool that another system used last is opened only if a client asks
+	 * for both: by force, and read-only. Never automatically.
+	 */
+	forceimport = !automatic && force && fs->export_on_unmount &&
+	    DAMountOptionContains(user, "ro");
+
 	/* The /etc/fstab mount map (Apple's gDAMountMapList1 scan). */
 	map = mount_map_find(disk, fs->kind);
 	if (map != NULL) {
@@ -1295,6 +1382,9 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 		    mapopt[0] != '\0' ? ", options " : "", mapopt,
 		    mountpoint == mappath ? ", mount point from fstab" : "");
 	}
+	/* Not from a client's options or /etc/fstab: see forceimport. */
+	if (fs->export_on_unmount)
+		option_remove(user, sizeof(user), DA_POOL_FORCE_OPTION);
 
 	/* 1-2: may this mount happen automatically now? */
 	if (automatic && DAMountIsSystemBootVolume(disk, fs->kind)) {
@@ -1408,6 +1498,13 @@ DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 	if (mountprog[0] != '\0') {
 		char opt[MAXPATHLEN + 16];
 
+		if (forceimport) {
+			DALog("DA-MOUNT: %s: a client asked to open the pool "
+			    "read-only even if another system used it last",
+			    disk->id);
+			(void)DAMountOptionPrepend(args.options,
+			    sizeof(args.options), DA_POOL_FORCE_OPTION);
+		}
 		(void)snprintf(opt, sizeof(opt), "mountprog=%s", mountprog);
 		(void)DAMountOptionPrepend(args.options, sizeof(args.options),
 		    opt);
@@ -1526,6 +1623,12 @@ out:
 	if (status != 0 && status != ECANCELED)
 		DALogDebug("DA-MOUNT: %s not mounted (status %d)", disk->id,
 		    status);
+	/* Busy is not the pool's fault; a client's mistake is not either. */
+	if (automatic && status != 0 && status != ECANCELED &&
+	    status != EBUSY && fs != NULL && fs->export_on_unmount)
+		DADiskSetDescriptionString(disk,
+		    kDADiskDescriptionVolumeMountRefusalKey,
+		    kDAVolumeMountRefusalUnhealthy);
 	if (callback != NULL)
 		callback(status, NULL, context);
 }

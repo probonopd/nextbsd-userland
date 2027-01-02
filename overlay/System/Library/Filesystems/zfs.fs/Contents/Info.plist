@@ -17,7 +17,8 @@
   6A898CC3-... is the Solaris /usr and Apple ZFS type, which OpenZFS on
   Linux gives the partition it makes on a whole disk. That one has not been
   tried with a real Linux stick here. A pool that was not exported on the
-  other system is refused either way.
+  other system is refused either way, unless the user asks to open it
+  read-only.
 -->
 <plist version="1.0">
 <dict>

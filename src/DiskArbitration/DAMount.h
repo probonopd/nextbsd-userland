@@ -45,7 +45,9 @@ typedef void (*DAMountCallback)(int status, const char *mountpoint,
  * the stage machine's mount, which the autodiskmount, defer and repair
  * rules apply to; a client request (#197) passes 0. `options` (may be
  * NULL) are extra comma-separated mount options; "force" is understood as
- * Apple's kDAFileSystemMountArgumentForce. `callback` may be NULL.
+ * Apple's kDAFileSystemMountArgumentForce. A client's "force" together with
+ * "ro" also opens, read-only, a pool that another system used last; nothing
+ * else does. `callback` may be NULL.
  */
 void	DAMountWithArguments(struct da_disk *disk, const char *mountpoint,
 	    int automatic, const char *options, DAMountCallback callback,
@@ -74,13 +76,29 @@ void	DAMountPointListRefresh(const char *const *mounted, int count);
  */
 void	DAMountRemoveMountPoint(const char *path);
 
+/* The pool was exported (0), or is still imported (an errno). */
+typedef void (*DAMountPoolCallback)(int status, void *context);
+
 /*
  * A client unmounted `path` successfully. If a mount helper with
  * FSExportOnUnmount brought up a pool there (zfs-mount), export that pool
- * without -f, so the removable media can be taken out. Asynchronous; a
- * pool that is still in use stays imported, and is logged as such.
+ * without -f, so the removable media can be taken out, and return 1:
+ * `callback` runs on the daemon queue when that is over, and may run before
+ * this returns. 0 if there is no pool; `callback` is not called then.
  */
-void	DAMountPoolExportAfterUnmount(const char *path);
+int	DAMountPoolExportAfterUnmount(const char *path,
+	    DAMountPoolCallback callback, void *context);
+
+/*
+ * The same for the pool left imported from the disk `id`, which is not
+ * mounted: its mount was undone by someone else, or an export failed or is
+ * still running. A pool whose own disk has gone is not meant.
+ */
+int	DAMountPoolExportForDisk(const char *id, DAMountPoolCallback callback,
+	    void *context);
+
+/* Is a pool being mounted from the disk `id` right now? */
+int	DAMountPoolIsMounting(const char *id);
 
 /*
  * Is the mount of `source` on `mountpoint` a pool this daemon mounted from a

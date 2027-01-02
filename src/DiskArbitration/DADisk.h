@@ -35,6 +35,14 @@
 #define kDADiskDescriptionVolumeTypeKey		CFSTR("DAVolumeType")
 #define kDADiskDescriptionVolumeUUIDKey		CFSTR("DAVolumeUUID")
 
+/*
+ * NextBSD: why the last mount of a pool failed (DAMount.c), for clients that
+ * tell the user; absent when none failed since it was last mounted.
+ */
+#define kDADiskDescriptionVolumeMountRefusalKey	CFSTR("DAVolumeMountRefusal")
+#define kDAVolumeMountRefusalForeign	"foreign"	/* another system's */
+#define kDAVolumeMountRefusalUnhealthy	"unhealthy"	/* anything else */
+
 #define kDADiskDescriptionMediaBlockSizeKey	CFSTR("DAMediaBlockSize")
 #define kDADiskDescriptionMediaBSDMajorKey	CFSTR("DAMediaBSDMajor")
 #define kDADiskDescriptionMediaBSDMinorKey	CFSTR("DAMediaBSDMinor")

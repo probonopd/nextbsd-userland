@@ -9,6 +9,14 @@
 # root dataset, and only that one, is mounted on MOUNTPOINT. Child datasets
 # are not mounted.
 #
+# It exits with 77 when the pool was last used by another system and not
+# exported there, so that nothing was done; with 1 for any other failure.
+#
+# With the options "forceimport" and "ro", both, such a pool is imported all the
+# same, still read-only. diskarbitrationd passes forceimport only when a user
+# asked for it, never on its own. A read-only import writes nothing, not even
+# the name of this system, so the pool stays the other system's.
+#
 # To export a pool that was imported this way (diskarbitrationd, on unmount):
 #     zfs-mount -e POOL MOUNTPOINT
 # To force-export one whose device has gone (diskarbitrationd, on removal);
@@ -25,8 +33,8 @@
 # line's, whose altroot is the line's mount point, and which is read-only. The
 # system's own pools never have one. diskarbitrationd (DAMount.c) reads it.
 #
-# What it never does: import with -f (a pool last used by another system and
-# not exported there), with -F (rewind) or with -m (a pool with a missing log
+# What it never does: import with -f unless asked as above, or without
+# readonly=on, import with -F (rewind) or with -m (a pool with a missing log
 # device), set a property, scrub, or repair. A pool that is not ONLINE, or
 # whose name is already in use, is refused, and so is an encrypted root
 # dataset; nothing prompts. A pool this same system used last imports without
@@ -53,8 +61,12 @@ TAB=$(printf '\t')
 NL='
 '
 
+# The exit status for a pool that another system used last.
+EX_FOREIGN=77
+
 say() { echo "zfs-mount: $*" >&2; }
 die() { say "$*"; exit 1; }
+die_foreign() { say "$*"; exit "$EX_FOREIGN"; }
 usage() {
 	die "usage: zfs-mount [-o OPTION]... DEVICE MOUNTPOINT |" \
 	    "-e POOL MOUNTPOINT | -x POOL MOUNTPOINT | -s"
@@ -298,15 +310,20 @@ esac
 # Options from the daemon that apply to ZFS; the rest is for FAT and UFS.
 # Read-only whatever was asked.
 ZOPTS=ro
+FORCE=
+ASKED_RO=
 set -f
 IFS=,
 for o in $OPTS; do
 	case $o in
 	nosuid|noexec|noatime) ZOPTS=$ZOPTS,$o ;;
+	forceimport) FORCE=1 ;;
+	ro) ASKED_RO=1 ;;
 	esac
 done
 unset IFS
 set +f
+[ -n "$ASKED_RO" ] || FORCE=
 
 make_tmp
 # The importable pool on this one device: a pool on another stick is not ours
@@ -345,12 +362,28 @@ case $? in
 *)	die "can't tell whether $POOL is imported" ;;
 esac
 
-# Import by id, so it is the pool just looked at. From here on, every way out
-# but the last exports it again (cleanup).
+# Import by id, so it is the pool just looked at. The only import there is, and
+# always read-only: "$@" can be -f and nothing else.
+import_readonly() {
+	zpool import -d "/dev/$DEV" "$@" -N -o readonly=on -o cachefile=none \
+	    -R "$MP" "$ID" >/dev/null 2> "$TMP/err"
+}
+
+# From here on, every way out but the last exports it again (cleanup).
 IMPORTING=1
-zpool import -d "/dev/$DEV" -N -o readonly=on -o cachefile=none \
-    -R "$MP" "$ID" >/dev/null 2> "$TMP/err" ||
-    die "can't import $POOL: $(head -1 "$TMP/err")"
+if ! import_readonly; then
+	# Only this refusal is about who used the pool last. One that is in use
+	# on another system right now (multihost) says something else, and is
+	# never forced.
+	grep -q "previously in use from another system" "$TMP/err" ||
+	    die "can't import $POOL: $(head -1 "$TMP/err")"
+	[ -n "$FORCE" ] ||
+	    die_foreign "$POOL on $DEV was last used by another system"
+	say "$POOL on $DEV was last used by another system;" \
+	    "importing it read-only, as asked"
+	import_readonly -f ||
+	    die "can't import $POOL: $(head -1 "$TMP/err")"
+fi
 is_ours "$ID" "$POOL" "$MP" || die "$POOL did not import as asked: $WHY"
 # Before the mount, so that an imported pool always has a line, even if this
 # script is killed.

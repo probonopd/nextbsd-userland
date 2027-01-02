@@ -86,6 +86,27 @@ The file is re-read, when it has changed, at the next disk event.
 An
 .Li auto
 line also mounts the volume before anybody logs in.
+.Ss ZFS pools
+A ZFS pool on removable media is imported and mounted read-only.
+A pool that another system used last and did not export is not mounted
+automatically, nor is one that is damaged or incomplete.
+The disk's description then has the key
+.Li DAVolumeMountRefusal :
+.Dq foreign
+for the former,
+.Dq unhealthy
+for the latter and for any other failure.
+A client that mounts the disk with the arguments
+.Dq force
+and
+.Dq ro ,
+both, opens a foreign pool read-only, which writes nothing to it;
+neither an automatic mount nor a line in
+.Pa /etc/fstab
+can do that.
+An unmount or eject is answered once the pool is exported, and with
+.Er EBUSY
+when it could not be.
 .Ss Console user
 Removable and external media are not mounted automatically until a user
 is logged in at the console, as on a Mac at its login window.

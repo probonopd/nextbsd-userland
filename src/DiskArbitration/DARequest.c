@@ -34,7 +34,10 @@
  *            errno. On success the /Volumes directory goes if the daemon
  *            made it (an /etc/fstab mount point stays), DAVolumePath is
  *            removed (clients get DescriptionChanged), and a disk that was
- *            only a mount (NFS, tmpfs) disappears.
+ *            only a mount (NFS, tmpfs) disappears. A pool (zfs.fs) is
+ *            exported before the answer; if that fails, the answer is
+ *            unix_err(EBUSY) though the volume is unmounted, since the disk
+ *            must not be taken out, and an eject stops there.
  *   eject    only a whole disk (else kDAReturnUnsupported). Every volume of
  *            the disk is unmounted first, as linked unmount subrequests; a
  *            volume that will not unmount stops the eject with its
@@ -457,6 +460,72 @@ still_mounted(const char *path)
 	return (0);
 }
 
+/* The pool could not be exported: say so, whatever was unmounted. */
+static void
+unmount_still_imported(struct da_request *request)
+{
+	CFDictionaryRef dissenter;
+
+	DALog("DA-REQUEST: unmount %s: its pool is still imported",
+	    request->disk_id);
+	dissenter = DADissenterCreate((int32_t)unix_err(EBUSY));
+	request_set_dissenter(request, dissenter);
+	if (dissenter != NULL)
+		CFRelease(dissenter);
+}
+
+static void
+unmount_end(struct da_request *request)
+{
+	struct da_disk *disk = request_disk(request);
+
+	if (disk != NULL)
+		disk->state &= ~kDADiskStateCommandActive;
+	request_finish(request);
+}
+
+/* DAMountPoolCallback: the export after an unmount is over. */
+static void
+unmount_export_done(int status, void *context)
+{
+	struct da_request *request = context;
+
+	if (status != 0)
+		unmount_still_imported(request);
+	request_callback(request, request->dissenter);
+	unmount_end(request);
+}
+
+/* DAMountPoolCallback: the export of a pool that was not mounted is over. */
+static void
+unmount_leftover_done(int status, void *context)
+{
+	struct da_request *request = context;
+
+	if (status != 0) {
+		unmount_still_imported(request);
+		request_callback(request, request->dissenter);
+	} else
+		request_dispatch_callback(request, kDAReturnNotMounted);
+	unmount_end(request);
+}
+
+/*
+ * The disk is not mounted. If a pool from it is still imported, export that
+ * first: an eject must not go ahead while it is. 0 if there is none.
+ */
+static int
+unmount_leftover(struct da_request *request, struct da_disk *disk)
+{
+	request->active = 1;
+	disk->state |= kDADiskStateCommandActive;
+	if (DAMountPoolExportForDisk(disk->id, unmount_leftover_done, request))
+		return (1);
+	request->active = 0;
+	disk->state &= ~kDADiskStateCommandActive;
+	return (0);
+}
+
 /* The end of an unmount, success or not. */
 static void
 unmount_complete(struct da_request *request, int status)
@@ -469,7 +538,6 @@ unmount_complete(struct da_request *request, int status)
 		    request->disk_id, request->path,
 		    (request->options & kDADiskUnmountOptionForce) ?
 		    " (forced)" : "");
-		DAMountPoolExportAfterUnmount(request->path);
 		DAMountRemoveMountPoint(request->path);
 		if (disk != NULL && disk->volume_only) {
 			/* A mount and nothing else: the disk goes with it. */
@@ -488,6 +556,10 @@ unmount_complete(struct da_request *request, int status)
 			 */
 			DADiskSetDescription(disk,
 			    kDADiskDescriptionVolumePathKey, NULL);
+		/* A pool must be exported before the disk can be taken out. */
+		if (DAMountPoolExportAfterUnmount(request->path,
+		    unmount_export_done, request))
+			return;
 		request_callback(request, NULL);
 	} else if (request->dissenter == NULL)
 		request_dispatch_callback(request, (int32_t)unix_err(status));
@@ -561,6 +633,9 @@ request_unmount(struct da_request *request, struct da_disk *disk)
 			if (dissenter != NULL)
 				CFRelease(dissenter);
 		}
+		if (status == kDAReturnNotMounted &&
+		    unmount_leftover(request, disk))
+			return;
 		if (status != 0) {
 			if (request->parent == NULL ||
 			    status != kDAReturnNotMounted)
@@ -611,6 +686,8 @@ request_unmount(struct da_request *request, struct da_disk *disk)
 		return;
 	if (volume_path(disk, path, sizeof(path)) != 0) {
 		/* Unmounted meanwhile, by someone else. */
+		if (unmount_leftover(request, disk))
+			return;
 		request_dispatch_callback(request, kDAReturnNotMounted);
 		request_finish(request);
 		return;
@@ -917,6 +994,9 @@ request_dispatch(struct da_request *request)
 	}
 	if ((disk->state & kDADiskStateCommandActive) != 0 ||
 	    (disk->state & kDADiskStateStagedAppear) == 0)
+		return;
+	/* A client's mount of a pool is under way: it would outlive an eject. */
+	if (request->kind == _kDADiskUnmount && DAMountPoolIsMounting(disk->id))
 		return;
 	if (request->kind == _kDADiskEject)
 		request_eject(request, disk);
