@@ -11,7 +11,7 @@
  *   -q <devpath>                  exit 0 if the volume is clean, 1 if dirty
  *   -y <devpath>                  repair it (the real fsck, never automatic)
  *
- * On NextBSD one binary serves all six bundles. It is installed once and
+ * On NextBSD one binary serves all seven bundles. It is installed once and
  * symlinked as each bundle's Contents/Resources/<name>.util; argv[0] picks
  * the filesystem. Recognition and labels come from fstyp(8) (UDF, which
  * fstyp does not know, is read here). The clean checks read on-disk state
@@ -144,13 +144,26 @@ le32(const uint8_t *p)
 /* --- -p: recognition ------------------------------------------------------ */
 
 /*
- * Run fstyp -l on the device. Returns 0 and fills `type` and `label` when
+ * fstyp's flags for a type: -l for the label. fstyp lists pools only with -u
+ * ("unmountable" types), which also brings in types no bundle here mounts,
+ * so the others are probed without it.
+ */
+static const char *
+fstyp_flags(const struct fstype *ft)
+{
+	return (strcmp(ft->vfs, "zfs") == 0 ? "-lu" : "-l");
+}
+
+/*
+ * Run fstyp with `flags` on the device. Returns 0 and fills `type` and `label` when
  * fstyp recognised something, -1 otherwise.
  */
 static int
-run_fstyp(const char *path, char *type, size_t tlen, char *label, size_t llen)
+run_fstyp(const char *path, const char *flags, char *type, size_t tlen,
+    char *label, size_t llen)
 {
-	char *argv[] = { "fstyp", "-l", (char *)(uintptr_t)path, NULL };
+	char *argv[] = { "fstyp", (char *)(uintptr_t)flags,
+	    (char *)(uintptr_t)path, NULL };
 	posix_spawn_file_actions_t fa;
 	char out[1024], *sp, *nl;
 	size_t got = 0;
@@ -238,7 +251,8 @@ cmd_probe(const struct fstype *ft, const char *dev)
 	if (strcmp(ft->vfs, "udf") == 0)
 		return (probe_udf(path) == 0 ? FSUR_RECOGNIZED :
 		    FSUR_UNRECOGNIZED);
-	if (run_fstyp(path, type, sizeof(type), label, sizeof(label)) != 0 ||
+	if (run_fstyp(path, fstyp_flags(ft), type, sizeof(type), label,
+	    sizeof(label)) != 0 ||
 	    strcmp(type, ft->vfs) != 0)
 		return (FSUR_UNRECOGNIZED);
 	if (label[0] != '\0')
@@ -291,7 +305,8 @@ cmd_uuid(const struct fstype *ft, const char *dev)
 
 	label[0] = '\0';
 	if (strcmp(ft->vfs, "udf") != 0)
-		(void)run_fstyp(path, type, sizeof(type), label, sizeof(label));
+		(void)run_fstyp(path, fstyp_flags(ft), type, sizeof(type),
+		    label, sizeof(label));
 	base = strrchr(path, '/') + 1;
 	(void)snprintf(name, sizeof(name), "%s:%d:%s",
 	    ident[0] != '\0' ? ident : base, partition_index(base), label);
