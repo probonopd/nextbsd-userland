@@ -6,8 +6,9 @@
   diskarbitrationd uses as DAVolumeKind. Contents/Resources/zfs.util is a
   symlink to /usr/libexec/fsutil; Contents/Resources/zfs-mount is the
   mount helper: diskarbitrationd passes it to mount(8) as mountprog, and it
-  imports the pool read-only and mounts its root dataset under /Volumes. FSExportOnUnmount makes the
-  daemon export the pool again when it is unmounted.
+  imports the pool read-only and mounts its root dataset under /Volumes.
+  FSExportOnUnmount makes the daemon export the pool again when it is
+  unmounted.
 
   Only removable media match (Removable true): a ZFS pool on the system's
   own disks is never imported automatically.

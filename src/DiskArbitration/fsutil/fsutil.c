@@ -419,7 +419,8 @@ cmd_verify(const struct fstype *ft, const char *dev)
 	} else {
 		/*
 		 * cd9660, udf: read-only media. zfs: no dirty flag to read;
-		 * the import by zfs-mount refuses a pool that is not clean.
+		 * zfs-mount refuses a pool that is not ONLINE, and one that
+		 * another system did not export.
 		 */
 		clean = 1;
 	}

@@ -31,6 +31,15 @@
 # whose name is already in use, is refused, and so is an encrypted root
 # dataset; nothing prompts. A pool this same system used last imports without
 # -f even if it was never exported, so that is not refused.
+#
+# A root dataset with canmount=off is mounted like any other: canmount is for
+# zfs(8), and this mount is asked for by name, read-only, and checked after.
+# If the kernel refuses it, the pool is exported again and nothing stays.
+#
+# Limits: child datasets do not show, so a pool that keeps its files in them
+# looks empty. failmode is not set on a read-only import, so a read of a
+# pulled device may hang until the forced export. Nothing here loads zfs.ko.
+# None of this has been run on FreeBSD yet.
 set -u
 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
 # zpool's messages are matched below.
