@@ -241,6 +241,19 @@ DAVolumeRefresh(void)
 		    sizeof(_PATH_DEV) - 1) == 0)
 			disk = DADiskListFindMedia(fs->f_mntfromname);
 		if (disk == NULL) {
+			/*
+			 * A pool's source names no device: the mount
+			 * stage's record says which disk it is on. A
+			 * stand-alone disk adopted before the record was
+			 * made is then dropped as unmounted below.
+			 */
+			const char *on = DAMountPoolDisk(fs->f_mntonname,
+			    fs->f_mntfromname);
+
+			if (on != NULL)
+				disk = DADiskListFind(on);
+		}
+		if (disk == NULL) {
 			volume_id(fs, id, sizeof(id));
 			disk = DADiskListFind(id);
 			if (disk == NULL) {

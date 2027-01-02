@@ -82,6 +82,9 @@ void	DAMountRemoveMountPoint(const char *path);
  */
 void	DAMountPoolExportAfterUnmount(const char *path);
 
+/* The ID of the disk `pool` was mounted for on `path`, NULL if none. */
+const char *DAMountPoolDisk(const char *path, const char *pool);
+
 /*
  * The disk `disk` has gone (DAGeom.c): force-unmount every mount of it, and
  * force-export the pool imported from it. Called before it leaves the list.

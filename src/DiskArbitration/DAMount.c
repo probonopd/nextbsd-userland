@@ -446,6 +446,23 @@ pool_mount_for_disk(const char *id)
 }
 
 /*
+ * Both must match: a recorded mount point can be reused by a later mount,
+ * which must not be taken for the pool's.
+ */
+const char *
+DAMountPoolDisk(const char *path, const char *pool)
+{
+	int i;
+
+	for (i = 0; i < DA_POOL_MOUNTS; i++)
+		if (g_pool_mounts[i].used &&
+		    strcmp(g_pool_mounts[i].mountpoint, path) == 0 &&
+		    strcmp(g_pool_mounts[i].pool, pool) == 0)
+			return (g_pool_mounts[i].id);
+	return (NULL);
+}
+
+/*
  * Apple's probe callback checks getmntinfo before the mount stage. Here
  * the mount refresh (DAVolume.c) normally has set DAVolumePath already;
  * this is the last check before running mount(8): any mount whose source

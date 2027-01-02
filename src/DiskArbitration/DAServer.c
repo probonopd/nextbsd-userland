@@ -80,7 +80,40 @@ mach_port_t		gDAServerPortSet = MACH_PORT_NULL;
 static mach_port_t	g_service = MACH_PORT_NULL;
 static dispatch_queue_t	g_queue;
 
-/* A media disk by ID or label alias, else a mount-only disk by ID. */
+/*
+ * DADiskCreateFromVolumePath names a mount whose source is no device
+ * "<path>?owner=<uid>". Where a media disk holds that mount (a pool), no
+ * stand-alone disk carries the name, so the path has to find it.
+ */
+static struct da_disk *
+media_at_path(const char *id)
+{
+	struct da_disk *disk;
+	const char *tail = strrchr(id, '?');
+	char path[MAXPATHLEN];
+	size_t len;
+
+	if (id[0] != '/' || tail == NULL || strncmp(tail, "?owner=", 7) != 0)
+		return (NULL);
+	len = (size_t)(tail - id);
+	TAILQ_FOREACH(disk, &gDADiskList, link) {
+		CFTypeRef url = DADiskGetDescription(disk,
+		    kDADiskDescriptionVolumePathKey);
+
+		if (!disk->volume_only && url != NULL &&
+		    CFGetTypeID(url) == CFURLGetTypeID() &&
+		    CFURLGetFileSystemRepresentation(url, TRUE, (UInt8 *)path,
+		    sizeof(path)) && strlen(path) == len &&
+		    strncmp(path, id, len) == 0)
+			return (disk);
+	}
+	return (NULL);
+}
+
+/*
+ * A media disk by ID or label alias, else a mount-only disk by ID, else the
+ * media disk mounted where the ID says.
+ */
 static struct da_disk *
 disk_lookup(const char *id)
 {
@@ -91,6 +124,8 @@ disk_lookup(const char *id)
 	disk = DADiskListFind(id);
 	if (disk == NULL)
 		disk = DADiskListFindMedia(id);
+	if (disk == NULL)
+		disk = media_at_path(id);
 	return (disk);
 }
 
